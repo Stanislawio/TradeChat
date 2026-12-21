@@ -360,7 +360,7 @@ if sys.platform=='win32':
     root.protocol('WM_DELETE_WINDOW',lambda:(stop(''),root.destroy()))
 from tkinter import filedialog,messagebox
 import tempfile,zipfile
-VERSION='1.7.0'
+VERSION='1.8.0'
 script=Path(__file__).resolve()
 backup=script.with_name('gifts.previous.py')
 def checked(data):
@@ -493,16 +493,22 @@ def mask(raw):
     # White text over a changing dark background.
     return {i for i,v in enumerate(raw[1::4]) if v>=165 and raw[4*i]>=145 and raw[4*i+2]>=145}
 
+def violet(raw):
+    return {i for i,b in enumerate(raw[0::4]) if b>=125 and b-raw[4*i+1]>=38
+            and raw[4*i+2]>=95 and raw[4*i+2]-raw[4*i+1]>=22}
+
 def match(ref):
     x,y,w,h=ref['box']
     if ref['screen']!=[root.winfo_screenwidth(),root.winfo_screenheight()]:return False
-    if any(ref is refs.get(k) for k in ('confirm','request','request_confirm','invite')):
-        toast=ref is refs.get('request') or ref is refs.get('invite')
+    if any(ref is refs.get(k) for k in ('confirm','request','request_confirm','invite','cross')):
+        toast=any(ref is refs.get(k) for k in kinds)
         pad=min(round(ref['screen'][1]*.115),y,ref['screen'][1]-y-h) if toast else 0
-        margin=2 if ref is refs.get('invite') else 140
+        margin=5 if toast and ref is not refs.get('request') else 190
         left=min(x,margin)
         stride=w+left+min(margin,ref['screen'][0]-x-w)
-        now=mask(pixels((x-left,y-pad,stride,h+2*pad)))
+        raw=pixels((x-left,y-pad,stride,h+2*pad))
+        now=violet(raw) if ref is refs.get('cross') else mask(raw)
+        if ref is refs.get('cross') and len(now)<35:return False
         rows=[0]*(h+2*pad)
         target=[0]*h
         for i in now:rows[i//stride]|=1<<(i%stride)
@@ -524,7 +530,9 @@ def match(ref):
                     common+=(line&t).bit_count()
                     count+=line.bit_count()
                 if 2*common>=(.79 if toast and size>=100 and not (accept.get() or accept_req.get()) else .85)*(count+size):
-                    if toast:return y-pad+dy+anchor
+                    if toast:
+                        ref['_match_x']=x-left+offset
+                        return y-pad+dy+anchor
                     return True
         return False
     now=mask(pixels((x,y,w,h)))
@@ -537,8 +545,8 @@ watch=tk.BooleanVar()
 accept=tk.BooleanVar()
 accept_req=tk.BooleanVar()
 pending_kind='invite'
-kinds=('request','invite')
-labels={'request':'Заявка в твой отряд','invite':'Тебя приглашают в отряд'}
+kinds=('request','invite','cross')
+labels={'cross':'Межфракционный отряд','request':'Заявка в твой отряд','invite':'Тебя приглашают в отряд'}
 
 def allow(k):return accept_req if k=='request' else accept
 expiry=None
@@ -597,6 +605,7 @@ def freeze():
     prompt='Обведи фразу «Новое приглашение в отряд» без ника' if kind=='invite' else ('Обведи текст кнопки принятия' if kind=='button' else '1/2  Обведи «Новое приглашение в отряд» в центре без ника')
     if request:
         prompt='Обведи «хочет вступить в ваш отряд» без ника '+('в центре окна' if kind=='confirm' else 'в нижнем уведомлении')
+    if kind=='cross':prompt='Обведи фиолетовое «Новое приглашение в межфракционный отряд» без ника'
     tip=canvas.create_text(w//2,42,text=prompt+'   •   Esc — отмена',fill='yellow',font=('Arial',15,'bold'))
     start=[0,0]
     staged={}
@@ -615,7 +624,7 @@ def freeze():
             else:
                 canvas.itemconfig(tip,text='Выдели надпись «Подтвердить» слева от «Отменить»' if kind=='button' else 'Выдели текст в центре окна. Нет окна? Esc, затем Y в игре')
             return
-        points=mask(b''.join(raw[(row*w+x)*4:(row*w+r)*4] for row in range(y,b)))
+        points=(violet if kind=='cross' else mask)(b''.join(raw[(row*w+x)*4:(row*w+r)*4] for row in range(y,b)))
         if len(points)<35 or len(points)>.55*(b-y)*(r-x):
             canvas.itemconfig(tip,text='Выдели светлый текст на тёмном фоне')
             return
@@ -629,7 +638,7 @@ def freeze():
             canvas.itemconfig(tip,text='Выдели «Подтвердить» слева под приглашением')
             return
         saved_refs={('request_'+k if request and k!='request' else k):v for k,v in staged.items()}
-        replace(refsfile,json.dumps({**refs,**saved_refs}).encode())
+        replace(refsfile,json.dumps({k:{a:b for a,b in v.items() if a!='_match_x'} for k,v in {**refs,**saved_refs}.items()}).encode())
         refs.update(saved_refs)
         for key,button in training.items():
             if key in refs:button.config(text='✓ '+button.cget('text').removeprefix('✓ '))
@@ -669,7 +678,7 @@ def configure_squad():
     else:hint.set('Оповещения отключены')
     if not watch.get():
         banner.grid_remove()
-        for k in kinds:allow(k).set(False)
+        for k in kinds[:2]:allow(k).set(False)
 
 def configure_accept(k):
     cancel_squad()
@@ -690,21 +699,31 @@ def tap_y():
 
 recent={k:[] for k in kinds}
 candidates={}
-def signature(row):
+def signature(row,kind):
     # Keep only local masks of the message line and the time, never the full frame.
     sw=root.winfo_screenwidth()
     width=min(sw,round(370*sw/1440))
     unit=sw/1440
     def sample(left,top,w,h):
         return mask(pixels((left,max(0,top),w,h)))
-    return (sample(0,row-round(7*unit),width,round(15*unit)),
-            sample(round(324*unit),row-round(31*unit),round(42*unit),round(17*unit)))
+    raw=pixels((0,max(0,row-round(7*unit)),width,round(15*unit)))
+    full=violet(raw) if kind=='cross' else mask(raw)
+    ref=refs[kind]
+    x=ref.get('_match_x',ref['box'][0])
+    edge=x+ref['box'][2]
+    if kind=='request':
+        nick={i for i in full if round(58*unit)<=i%width<x}
+    else:
+        nick={i for i in full if i%width>=edge}
+    return (full,
+            sample(round(324*unit),row-round(31*unit),round(42*unit),round(17*unit)),nick)
 
 def alike(a,b,minimum):
     if not a or not b:return not a and not b
     return 2*len(a&b)>=minimum*(len(a)+len(b))
 
 def same_event(a,b):
+    if min(len(a[2]),len(b[2]))>=16 and not alike(a[2],b[2],.84):return False
     return alike(a[0],b[0],.91) and (min(len(a[1]),len(b[1]))<16 or alike(a[1],b[1],.92))
 
 # The notification history has a small white close cross beside the clock.
@@ -749,7 +768,7 @@ def fresh(kind,row):
         candidates.pop(kind,None)
         return False
     if now<history_until.get(kind,0):return False
-    sig=signature(row)
+    sig=signature(row,kind)
     last=candidates.get(kind)
     candidates[kind]=row
     if last is not None and abs(row-last)>3:return False
@@ -763,7 +782,7 @@ def fresh(kind,row):
         if same_event(s,sig):
             records[i]=(now,s)
             return False
-    if records and now-records[-1][0]<2 and alike(sig[0],records[-1][1][0],.75) and alike(sig[1],records[-1][1][1],.9):
+    if records and now-records[-1][0]<2 and alike(sig[2],records[-1][1][2],.84) and alike(sig[0],records[-1][1][0],.75) and alike(sig[1],records[-1][1][1],.9):
         return False
     if foreground()!=bound:return False
     records.append((now,sig))
@@ -806,7 +825,7 @@ def squad_step():
         log_event('Распознано • '+labels[kind])
         tg_send(labels[kind])
     alert(labels[pending_kind])
-    if len(found)==1 and allow(pending_kind).get() and foreground()==bound:
+    if len(found)==1 and pending_kind!='cross' and allow(pending_kind).get() and foreground()==bound:
         if task is not None and note.get().startswith('Локация'):
             stop('Авточат остановлен • приглашение')
         if task is not None or any(win.GetAsyncKeyState(k)&32768 for k in (17,18,16,89,1)):
@@ -836,12 +855,15 @@ squad=tk.Frame(root)
 tk.Checkbutton(squad,text='Уведомления',variable=watch,command=configure_squad,selectcolor='#22312e').grid(row=0,column=0)
 tk.Button(squad,text='Проверить звук',command=lambda:alert('Проверка звука'),bg='#293747').grid(row=0,column=1)
 training={}
-for j,k in enumerate(kinds):
+for j,k in enumerate(kinds[:2]):
     squad.columnconfigure(j,weight=1)
     tk.Label(squad,text=['Заявки','Приглашения'][j],fg=blue).grid(row=1,column=j)
     for i,(label,kind) in enumerate([('Для звука',k),('Для приёма','request_confirm' if j==0 else 'confirm')]):
-        training[kind]=tk.Button(squad,text=('✓ ' if kind in refs else '')+label,command=lambda k=kind:learn(k),bg='#293747').grid(row=i+2,column=j,sticky='ew',padx=1,pady=1)
+        training[kind]=tk.Button(squad,text=('✓ ' if kind in refs else '')+label,command=lambda k=kind:learn(k),bg='#293747')
+        training[kind].grid(row=i+2,column=j,sticky='ew',padx=1,pady=1)
     tk.Checkbutton(squad,text='Автоприём',variable=allow(k),command=lambda k=k:configure_accept(k),selectcolor='#22312e').grid(row=4,column=j)
+training['cross']=tk.Button(squad,text=('✓ ' if 'cross' in refs else '')+'Межфракционный • для звука',bg='#433458',command=lambda:learn('cross'))
+training['cross'].grid(row=6,column=0,columnspan=2,sticky='ew')
 tk.Label(squad,textvariable=hint,wraplength=260,fg=mint).grid(row=5,column=0,columnspan=2)
 
 import queue,threading,secrets,urllib.error
