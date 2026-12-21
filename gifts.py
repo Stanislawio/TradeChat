@@ -2216,6 +2216,9 @@ _COUNT_FONT={
     '1':(5,(7,15,27,3,3,3,3,3,3)),
     '2':(8,(126,194,194,2,30,124,192,192,255)),
     '3':(8,(126,99,67,30,30,3,195,67,126)),
+    '4':(8,(14,30,22,54,102,198,255,6,6)),
+    '7':(8,(255,2,6,12,12,24,24,48,96)),
+    '9':(8,(126,195,195,195,127,63,67,198,126)),
     '6':(8,(8,126,99,66,252,254,195,195,67,126)),
     'X':(6,(19,27,15,6,15,25,49)),
     '×':(6,(19,27,30,12,14,26,51)),
@@ -2257,7 +2260,7 @@ def local_quantity(bits,w):
             results[value]=min(score,results.get(value,score))
             return
         if len(value)>=6 or pos+5>max(ends)+1:return
-        for char in '1236':
+        for char in '1234679':
             size=_COUNT_FONT[char][0]
             for start in range(pos,min(pos+4,width-size+1)):
                 if ink>>pos & ((1<<(start-pos))-1):break
@@ -2483,7 +2486,7 @@ def scan_worker():
                     if len(location)>=3:
                         # Keep samples even when OCR returns a plausible but wrong number.
                         rows='.'.join(format(row,'x') for row in counter_rows(bits,w))
-                        scan_log('Цифры v3.1 • маска %s@%s,%s: %s'%(k,location[1],location[2],rows))
+                        scan_log('Цифры v3.2 • маска %s@%s,%s: %s'%(k,location[1],location[2],rows))
                     count,clean=local_quantity(bits,w)
                     if count is not None:
                         text='шаблоны'
@@ -2709,7 +2712,7 @@ def poll_scan():
         if time.monotonic()-scan_time>.5:
             scan_time=float('inf')
             scan_jobs.put((scan_token,keys))
-            scan_log('Цифры v3.1 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
+            scan_log('Цифры v3.2 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
             assist.set(side+' • читаю стопки ('+str(len(keys))+')')
         while not scan_answers.empty():
             token,q=scan_answers.get()
