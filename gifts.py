@@ -2237,6 +2237,26 @@ def counter_rows(bits,w):
     for i in bits:rows[bottom-i//w]|=1<<((i%w)-left)
     return tuple(rows)
 
+def bag_counter(bits,w):
+    # Pale wrapping can fill the left of the label and extend below the digits.
+    # Only discard a connected band of columns with a solid run wider than text.
+    if not bits or max(bits)//w-min(bits)//w<10:return bits
+    right=max(i%w for i in bits)
+    columns={i%w for i in bits}
+    solid=dense_rows=0
+    for row in counter_rows(bits,w):
+        run=row
+        for _ in range(13):run&=run>>1
+        solid|=run
+        if run:dense_rows+=1
+    if dense_rows<2:return bits
+    gap=min(columns)+solid.bit_length()+12
+    while gap in columns:gap+=1
+    if right-gap<11:return bits
+    # The last five columns of × give the baseline even over a bright icon.
+    base=max(i//w for i in bits if i%w>right-5)
+    return frozenset(i for i in bits if i%w>gap and base-9<=i//w<=base)
+
 def local_quantity(bits,w):
     # Align each glyph independently. A touching × can share a column
     # with the final digit, so its width must not anchor the entire number.
@@ -2486,12 +2506,13 @@ def scan_worker():
                     if len(location)>=3:
                         # Keep samples even when OCR returns a plausible but wrong number.
                         rows='.'.join(format(row,'x') for row in counter_rows(bits,w))
-                        scan_log('Цифры v3.2 • маска %s@%s,%s: %s'%(k,location[1],location[2],rows))
-                    count,clean=local_quantity(bits,w)
+                        scan_log('Цифры v3.3 • маска %s@%s,%s: %s'%(k,location[1],location[2],rows))
+                    label=bag_counter(bits,w) if k==4 and location else bits
+                    count,clean=local_quantity(label,w)
                     if count is not None:
                         text='шаблоны'
                     else:
-                        for sample in quantity_images(clean,w,h,trim=clean==bits):
+                        for sample in quantity_images(clean,w,h,trim=clean==label):
                             if token!=scan_token:break
                             if len(bits)<12:raise ValueError('sparse')
                             text=read_name(sample)
@@ -2712,7 +2733,7 @@ def poll_scan():
         if time.monotonic()-scan_time>.5:
             scan_time=float('inf')
             scan_jobs.put((scan_token,keys))
-            scan_log('Цифры v3.2 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
+            scan_log('Цифры v3.3 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
             assist.set(side+' • читаю стопки ('+str(len(keys))+')')
         while not scan_answers.empty():
             token,q=scan_answers.get()

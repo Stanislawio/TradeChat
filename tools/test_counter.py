@@ -32,3 +32,14 @@ two = {i for i in a if i%52<28}
 two_two_nine = two | {i+8 for i in two | nine_x}
 assert local_quantity(seven_nine,52)[0] == 79
 assert local_quantity(two_two_nine,52)[0] == 229
+bag = '1f001ffe01e.37000fde01c.3001fffffc.337f061ffffec.16c20c7ffffec.1cc2187d9ffcc.cfc181ffff8e.1efe3001e3f0f.36c230003fe03.32c2600003c00.c6400000000.7eff0000000'
+def full_mask(mask):
+    return frozenset((12-y)*52+x for y,row in enumerate(mask.split('.'))
+                     for x in range(52) if int(row,16)>>x & 1)
+
+real_bag = full_mask(bag)
+real_large = full_mask('327efeff.36c60203.1cc20203.cfc3e3e.1cfe7878.36c6c040.22c2c243.c6c243.7e7e7e.1000')
+assert len(real_bag)==268
+assert local_quantity(bag_counter(real_bag,52),52)[0]==79
+assert local_quantity(real_large,52)[0]==229
+assert bag_counter(three_digits,52)==three_digits
