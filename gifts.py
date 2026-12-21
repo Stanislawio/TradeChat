@@ -2211,7 +2211,49 @@ def count_mask(raw,w,h,aligned=True):
             break
     return frozenset(bits)
 
-def quantity_images(bits,w,h):
+# Small inventory counters. Each row is a bit mask, high bit on the left.
+_COUNT_FONT={
+    '1':(5,(7,15,27,3,3,3,3,3,3)),
+    '2':(8,(126,194,194,2,6,60,240,192,255)),
+    '3':(8,(126,99,71,14,6,3,195,99,62)),
+    '6':(8,(8,126,227,195,254,231,195,195,99,62)),
+    'X':(6,(19,27,15,6,15,25,49)),
+    'x':(6,(16,26,30,12,30,50,33)),
+}
+
+def local_quantity(bits,w):
+    # Match from the right: the multiplication sign often touches the last digit.
+    if not bits:return None,bits
+    left=min(i%w for i in bits)
+    right=max(i%w for i in bits)+1
+    bottom=max(bits)//w
+    if not 8<=bottom-min(bits)//w+1<=10:return None,bits
+    def matches(end,char,limit):
+        width,rows=_COUNT_FONT[char]
+        if end-width<left:return False
+        error=0
+        for y in range(10):
+            row=rows[-1-y] if y<len(rows) else 0
+            for x in range(width):
+                error+=bool(row & (1<<x))!=((bottom-y)*w+end-1-x in bits)
+            if error>limit:return False
+        return True
+    if not any(matches(right,c,6) for c in 'xX'):return None,bits
+    right-=_COUNT_FONT['x'][0]
+    digits=frozenset(i for i in bits if i%w<right)
+    if not digits:return None,bits
+    columns={i%w for i in digits}
+    value=''
+    while right>left:
+        while right>left and right-1 not in columns:right-=1
+        candidates=[c for c in _COUNT_FONT if c.isdigit() and matches(right,c,7)]
+        if len(candidates)!=1 or len(value)>=6:return None,digits
+        char=candidates[0]
+        value=char+value
+        right-=_COUNT_FONT[char][0]
+    return int(value),digits
+
+def quantity_images(bits,w,h,trim=True):
     # Leave a quiet border and use dark text on white for the Windows engine.
     def render(points,scale):
         left=min(i%w for i in points)
@@ -2226,7 +2268,7 @@ def quantity_images(bits,w,h):
     if not bits:return
     cols=sorted({i%w for i in bits})
     # Drop only a separate, shorter x-shaped suffix. Never remove a full-height digit.
-    for a,b in reversed(list(zip(cols,cols[1:]))):
+    for a,b in reversed(list(zip(cols,cols[1:]))) if trim else ():
         if b-a<2:continue
         suffix=[i for i in bits if i%w>=b]
         digits=bits.difference(suffix)
@@ -2417,20 +2459,25 @@ def scan_worker():
                 started,text=time.monotonic(),None
                 sample=None
                 try:
-                    for sample in quantity_images(bits,w,h):
-                        if token!=scan_token:break
-                        if len(bits)<12:raise ValueError('sparse')
-                        text=read_name(sample)
-                        try:count=parse_quantity(text)
-                        except ValueError:continue
-                        break
-                    else:raise ValueError('unreadable')
+                    count,clean=local_quantity(bits,w)
+                    if count is not None:
+                        text='шаблоны'
+                    else:
+                        for sample in quantity_images(clean,w,h,trim=clean==bits):
+                            if token!=scan_token:break
+                            if len(bits)<12:raise ValueError('sparse')
+                            text=read_name(sample)
+                            try:count=parse_quantity(text)
+                            except ValueError:continue
+                            break
+                        else:raise ValueError('unreadable')
                     if token!=scan_token:break
                     scan_log('OCR %s: «%s» → %d (%d точек) за %.1f с'%(k,text,count,len(bits),time.monotonic()-started))
                 except Exception as exc:
                     if token!=scan_token:break
                     detail=''
                     if sample and location:
+                        if clean!=bits:sample=list(quantity_images(bits,w,h))[-1]
                         path=file.with_name('count_error_%d.png'%k)
                         try:
                             replace(path,sample)
