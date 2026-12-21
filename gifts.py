@@ -29,7 +29,7 @@ def read(path):
         data=json.loads(path.read_text('utf8'))
         return data if isinstance(data,dict) else {}
     except (OSError,ValueError): return {}
-rates={'buy':[13500,10200,5000,5000,5000],'sell':[14500,11000,6500,6500,6500]}
+rates={'buy':[13200,10200,5000,5000,5000],'sell':[14500,11000,6500,6500,6500]}
 saved=read(file) if file.exists() else {'buy':read(file.with_name('trade.json')).get('prices')}
 for key in rates:
     v=saved.get(key)
@@ -77,6 +77,7 @@ def inventory():
 def profit(day=None):
     return db.execute('SELECT coalesce(sum(profit),0) FROM deals'+(' WHERE substr(stamp,1,10)=?' if day else ''),(day,) if day else ()).fetchone()[0]
 def record():
+    if scanning and reader_auto and has_input():stop_scan()
     if scanning:return assist.set('Сначала «В расчёт» или «Стоп»')
     n=calc()
     if n is None:return
@@ -102,6 +103,7 @@ def record():
 
 def calc(*_):
     if loading:return
+    if 'reader_auto' in globals() and reader_auto and has_input():stop_scan()
     status.set('')
     try:
         p=[int(v.get()) for v in prices]
@@ -157,7 +159,8 @@ def clear():
     fields[0].select_range(0,'end')
 
 def output(voice=False):
-    n=calc()
+    n=single_preview()
+    if n is None:n=calc()
     if n is None:return
     if voice:speak(n)
     else:
@@ -398,7 +401,8 @@ def tick():
         if new & {121,27,118,117}:
             if resume_job:note.set('Возврат отменён • F7 для запуска')
             cancel_resume()
-            stop_scan()
+            if scanning and 121 in new:pause_reader()
+            elif not reader_auto or 27 not in new:stop_scan()
         bind=117 in new
         start=118 in new
         if new & {121,27} and (accept.get() or accept_req.get() or learning or pending_until):
@@ -434,7 +438,7 @@ if sys.platform=='win32':
     root.protocol('WM_DELETE_WINDOW',lambda:(stop(''),root.destroy()))
 from tkinter import filedialog,messagebox
 import tempfile,zipfile
-VERSION='2.2.0'
+VERSION='2.3.0'
 script=Path(__file__).resolve()
 backup=script.with_name('gifts.previous.py')
 def checked(data):
@@ -930,7 +934,7 @@ def monitor():
     try:
         if learning:scan_status.set('Настройка • F6 или Esc')
         elif not watch.get():scan_status.set('Наблюдение выключено')
-        elif not bound:scan_status.set('Нажми F6 в игре')
+        elif not bound:scan_status.set('F6 для отряда')
         elif foreground()!=bound:scan_status.set('Пауза • игра не активна')
         elif pending_until:scan_status.set('Ожидаю подтверждение')
         squad_step()
@@ -1730,7 +1734,7 @@ def calibrate(k):
 # All frames stay local. Match visible item tiles by their bottom edge,
 # footprint, colour and right-aligned stack label.
 FULL='Весь экран'
-side=prefs.get('scan_area',FULL)
+side=FULL if prefs.get('auto_reader',True) else prefs.get('scan_area',FULL)
 screen_quotes={}
 def full_slots():
     sw,sh=root.winfo_screenwidth(),root.winfo_screenheight()
@@ -1794,6 +1798,18 @@ def find_gifts(raw,sw,sh):
         keys.append((k,52,16,bits,region,x,y))
     return tuple(keys) or None
 
+def single_preview():
+    if mode=='buy' and scanning and len(screen_quotes)==1 and not has_input():
+        q=next(iter(screen_quotes.values()))
+        if q:return sum(a*b for a,b in zip(q,rates['buy']))
+    return None
+def show_preview():
+    n=single_preview()
+    if n is None:return
+    q=next(iter(screen_quotes.values()))
+    preview.config(text='ОЦЕНКА • '+str(sum(q))+' шт.  /  '+next(iter(screen_quotes))+'\n'+money(n))
+    preview.grid()
+    preview.lift()
 def screen_text(groups):
     return '\n'.join(label+' • '+money(sum(a*b for a,b in zip(q,rates['buy'])))+' • '+str(sum(q))+' шт.' if q else label+' • проверь количество' for label,q in groups.items())
 
@@ -1820,6 +1836,7 @@ def choose_side():
     global side
     stop_scan()
     side={FULL:'Низ','Низ':'Верх','Верх':'Свои','Свои':FULL}[side]
+    auto_reader.set(side==FULL)
     prefs['scan_area']=side
     save_view()
     side_button.config(text=side)
@@ -1931,35 +1948,109 @@ def invalidate():
     scan_token+=1
     scan_key=scan_result=None
     screen_quotes.clear()
+    preview.grid_remove()
     if last_copy is not None:
         try:
             if root.clipboard_get()==last_copy:root.clipboard_clear()
         except tk.TclError:pass
         last_copy=None
 def stop_scan():
-    global scanning
+    global scanning,reader_timer,reader_auto,reader_target
+    if reader_timer is not None:
+        root.after_cancel(reader_timer)
+        reader_timer=None
+    reader_auto=False
+    reader_target=None
     if scanning:
         scanning=False
         invalidate()
         scan_button.config(text='Считать')
         assist.set('Подсказка выключена')
+# The automatic reader gets a separate target, never a keyboard/mouse binding.
+auto_reader=option('auto_reader',True)
+reader_target=None
+reader_timer=None
+reader_auto=False
+def recognized_game(hwnd):
+    label=title(hwnd).strip().upper()
+    if not re.match(r'^(?:STALCRAFT|STALZONE?|СТАЛЗОНА?|СТАЛКРАФТ)(?:$|[ :.—–_\-\[])',label):return False
+    cls=ctypes.create_unicode_buffer(256)
+    if not win.GetClassNameW(ctypes.c_void_p(hwnd),cls,len(cls)):return False
+    if cls.value.lower().startswith(('chrome_widget','mozillawindow','applicationframe','cabinetwclass','explorer','notepad','opera','internet explorer','windowsforms')):return False
+    if re.search(r'BROWSER|CHROME|FIREFOX|EDGE|ЯНДЕКС|LAUNCHER|ЛАУНЧЕР',label):return False
+    rect=(ctypes.c_long*4)()
+    if not win.GetClientRect(ctypes.c_void_p(hwnd),ctypes.byref(rect)):return False
+    return rect[2]>=800 and rect[3]>=600
+
+def has_input():
+    return any(v.get().strip().strip('0') for v in counts)
+def reader_ready():
+    return (auto_reader.get() and current=='Обмен' and mode=='buy' and side==FULL
+        and not (task or updating or learning or pending_until or bubble.winfo_manager()
+        or root.state()!='normal' or has_input() or accept.get() or accept_req.get())
+        and all(v.get().isdecimal() for v in prices))
+def auto_check():
+    try:
+        if scanning:
+            if reader_auto and not reader_ready():stop_scan()
+            return
+        if not reader_ready():return
+        fg=foreground()
+        if fg and (fg==bound or recognized_game(fg[0])):
+            start_reader(fg,True)
+        elif not assist.get() or assist.get()=='Подсказка выключена':
+            assist.set('Авто • открой игру')
+    finally:root.after(650,auto_check)
+def start_reader(game,automatic):
+    global scanning,reader_target,reader_auto
+    reader_target=game
+    reader_auto=automatic
+    scanning=True
+    scan_button.config(text='Пауза' if automatic else 'Стоп')
+    assist.set('Авто • ищу подарки' if automatic else side+' • вернись в игру')
+    poll_scan()
+def pause_reader():
+    if reader_auto:
+        auto_reader.set(False)
+    stop_scan()
+    if side==FULL:assist.set('Пауза • «Считать» для запуска')
+def change_auto():
+    global side
+    stop_scan()
+    if auto_reader.get():
+        side=FULL
+        prefs['scan_area']=side
+        save_view()
+        side_button.config(text=side)
+        assist.set('Авто • открой игру')
+    else:assist.set('Автопоиск выключен')
+tk.Checkbutton(options,text='Автопоиск подарков в игре',variable=auto_reader,
+               command=change_auto,selectcolor='#22312e').pack(anchor='w')
+
 def toggle_scan():
-    global scanning
-    if scanning:return stop_scan()
+    if scanning:return pause_reader()
+    if mode!='buy':return assist.set('Выбери «Скупка»')
+    if side==FULL:
+        if has_input():return assist.set('Сначала очисти количество')
+        if accept.get() or accept_req.get():return assist.set('Сначала отключи автоприём')
+        auto_reader.set(True)
+        assist.set('Авто • открой игру')
+        return
     if side=='Свои' and not slots:return scanner_settings()
     if not bound:return assist.set('Сначала F6 в игре')
-    if mode!='buy':return assist.set('Выбери «Скупка»')
     pause_for_trade()
     cancel_pending()
-    scanning=True
-    scan_button.config(text='Стоп')
-    assist.set(side+' • вернись в игру')
-    poll_scan()
+    start_reader(bound,False)
 def poll_scan():
-    global scan_key,scan_result,scan_time,last_copy
+    global scan_key,scan_result,scan_time,last_copy,reader_timer
     if not scanning:return
     try:
-        if not bound or foreground()!=bound:
+        if reader_auto and not reader_ready():return stop_scan()
+        if not reader_target or foreground()!=reader_target:
+            if reader_auto and foreground() is not None:
+                stop_scan()
+                assist.set('Авто • вернись в игру')
+                return
             if screen_quotes:
                 assist.set(screen_text(screen_quotes))
                 return
@@ -1967,7 +2058,7 @@ def poll_scan():
             if scan_result:assist.set('Снимок • '+money(sum(a*b for a,b in zip(scan_result,rates['buy'])))+' • сверь')
             return
         keys=read_slots()
-        if foreground()!=bound:return
+        if foreground()!=reader_target:return
         if keys==scan_key and scan_result:
             assist.set(quote_line(scan_result))
         if keys!=scan_key:
@@ -1975,12 +2066,12 @@ def poll_scan():
             invalidate()
             scan_key=keys
             scan_time=time.monotonic()
-            if changed:
+            if changed and (keys or not reader_auto):
                 alert('Состав изменён')
                 assist.set('Проверь подарки • пересчёт')
             else:assist.set('Проверяю стопки…')
             return
-        if not keys:return assist.set('Нет видимых стопок' if side==FULL else side+' • не вижу все стопки')
+        if not keys:return assist.set('Авто • открой инвентарь или обмен' if reader_auto else 'Нет видимых стопок' if side==FULL else side+' • не вижу все стопки')
         if time.monotonic()-scan_time>.5:
             scan_time=float('inf')
             scan_jobs.put((scan_token,keys))
@@ -1990,8 +2081,9 @@ def poll_scan():
             if token!=scan_token:continue
             if isinstance(q,dict):
                 screen_quotes.update(q)
+                show_preview()
                 assist.set(screen_text(q))
-                if len(q)==1 and copy_quote.get() and foreground()==bound:
+                if len(q)==1 and copy_quote.get() and foreground()==reader_target:
                     values=next(iter(q.values()))
                     if values:
                         last_copy=str(sum(a*b for a,b in zip(values,rates['buy'])))
@@ -2004,7 +2096,7 @@ def poll_scan():
                 continue
             n=sum(a*b for a,b in zip(q,rates['buy']))
             assist.set(quote_line(q))
-            if copy_quote.get() and foreground()==bound:
+            if copy_quote.get() and foreground()==reader_target:
                 last_copy=str(n)
                 root.clipboard_clear()
                 root.clipboard_append(last_copy)
@@ -2012,8 +2104,15 @@ def poll_scan():
         invalidate()
         assist.set('Проверь разрешение и образцы')
     finally:
-        if scanning:root.after(250,poll_scan)
+        if scanning:reader_timer=root.after(450 if reader_auto else 250,poll_scan)
 def use_quote():
+    if len(screen_quotes)==1 and next(iter(screen_quotes.values())):
+        q=next(iter(screen_quotes.values()))
+        stop_scan()
+        for v,n in zip(counts,q):v.set(str(n))
+        if copy_quote.get():output()
+        assist.set('Сверь состав перед обменом')
+        return
     if screen_quotes:return pick_group()
     if not scan_result:return assist.set('Нет готовой подсказки')
     global last_copy
@@ -2031,6 +2130,10 @@ for i,(label,fn) in enumerate([('Считать',toggle_scan),('В расчёт'
     if i==0:scan_button=b
     if i==2:side_button=b
 tk.Label(deal,textvariable=assist,fg=blue,wraplength=285).grid(row=2,column=0,columnspan=2)
+preview=tk.Label(head,bg='#1c2b32',fg=mint,font=('Segoe UI',12,'bold'),anchor='w',justify='left',cursor='hand2')
+preview.grid(row=0,column=0,columnspan=2,rowspan=2,sticky='nsew')
+preview.grid_remove()
+preview.bind('<Button-1>',lambda e:output())
 threading.Thread(target=scan_worker,daemon=True).start()
 
 threading.Thread(target=recognize,daemon=True).start()
@@ -2040,6 +2143,7 @@ threading.Thread(target=tg_worker,daemon=True).start()
 tg_poll()
 if sys.platform=='win32':
     root.protocol('WM_DELETE_WINDOW',lambda:(cancel_squad(),stop(''),root.destroy()))
+    root.after(350,auto_check)
     tick()
     monitor()
     check_game()
