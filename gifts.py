@@ -876,6 +876,39 @@ def mark_reported(kind,sig):
 history_since=None
 history_last=0
 HISTORY_BURST=2.0
+# Open chat, measured for 1440x1200 (bottom-left corner): tab bar y=883-914,
+# tab captions x=36-385 y=895-908, message input x=25-460 y=1161-1190.
+# The window is anchored to the bottom-left, so coordinates are scaled by height.
+# These are estimates from screenshots, so every edge is searched in a +-8 px window.
+def chat_open():
+    sw,sh=root.winfo_screenwidth(),root.winfo_screenheight()
+    u=sh/1200
+    def X(v):return min(sw,round(v*u))
+    def Y(v):return max(0,min(sh,sh-round((1200-v)*u)))
+    def edge(x0,x1,y):
+        # A long straight horizontal edge, like a frame border, near row y.
+        left,width=X(x0),X(x1)-X(x0)
+        top=Y(y-8)
+        h=Y(y+8)-top
+        if width<20 or h<4:return False
+        g=pixels((left,top,width,h))[1::4]
+        for r in range(2,h):
+            row=g[r*width:(r+1)*width]
+            prev=g[(r-2)*width:(r-1)*width]
+            if sum(abs(a-b)>=22 for a,b in zip(row,prev))>=.75*width:return True
+        return False
+    def captions():
+        left,top=X(36),Y(895)
+        width,h=X(385)-left,Y(908)-top
+        if width<20 or h<4:return False
+        raw=pixels((left,top,width,h))
+        area=width*h
+        text=len(mask(raw))
+        # Light captions on a dark bar, not bright scenery behind a closed chat.
+        return .03*area<=text<=.35*area and sum(raw[1::4])/area<110
+    if not (edge(25,460,1161) and edge(25,460,1190)):return False
+    return captions() or edge(5,460,883) or edge(5,460,914)
+chat_seen=False
 def squad_step():
     global pending_kind,pending_until
     if learning or not watch.get() or updating or not bound or foreground()!=bound:
@@ -901,7 +934,7 @@ def squad_step():
                     win.mouse_event(4,0,0,0,0)
                     hint.set('Нажата кнопка • проверь вступление')
         return
-    global history_since,history_last
+    global history_since,history_last,chat_seen
     found=[]
     visible=0
     summary=[]
@@ -927,7 +960,14 @@ def squad_step():
     # first seconds after the history became visible are treated as old; a new entry
     # that arrives later while the chat stays open is still reported.
     now=time.monotonic()
-    if history_rows:
+    try:chat=chat_open()
+    except Exception:chat=False
+    if chat!=chat_seen:
+        chat_seen=chat
+        log_event('Чат открыт' if chat else 'Чат закрыт')
+    # The chat window itself is the main sign; history rows are a fallback
+    # when the chat frame is not recognized.
+    if chat or history_rows:
         if history_since is None or now-history_last>1.0:history_since=now
         history_last=now
     old=[item for item in found if item[2] and now-history_since<=HISTORY_BURST]
