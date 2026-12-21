@@ -360,7 +360,7 @@ if sys.platform=='win32':
     root.protocol('WM_DELETE_WINDOW',lambda:(stop(''),root.destroy()))
 from tkinter import filedialog,messagebox
 import tempfile,zipfile
-VERSION='1.8.0'
+VERSION='1.8.1'
 script=Path(__file__).resolve()
 backup=script.with_name('gifts.previous.py')
 def checked(data):
@@ -497,12 +497,13 @@ def violet(raw):
     return {i for i,b in enumerate(raw[0::4]) if b>=125 and b-raw[4*i+1]>=38
             and raw[4*i+2]>=95 and raw[4*i+2]-raw[4*i+1]>=22}
 
-def match(ref):
+def match(ref,all_rows=False):
+    matches=[]
     x,y,w,h=ref['box']
     if ref['screen']!=[root.winfo_screenwidth(),root.winfo_screenheight()]:return False
     if any(ref is refs.get(k) for k in ('confirm','request','request_confirm','invite','cross')):
         toast=any(ref is refs.get(k) for k in kinds)
-        pad=min(round(ref['screen'][1]*.115),y,ref['screen'][1]-y-h) if toast else 0
+        pad=min(round(ref['screen'][1]*.15),y,ref['screen'][1]-y-h) if toast else 0
         margin=5 if toast and ref is not refs.get('request') else 190
         left=min(x,margin)
         stride=w+left+min(margin,ref['screen'][0]-x-w)
@@ -520,6 +521,7 @@ def match(ref):
         pattern=target[anchor]
         threshold=pattern.bit_count()*(.55 if toast else .64)
         for dy in range(2*pad,-1,-1):
+            if matches and abs(matches[-1][0]-(y-pad+dy+anchor))<max(10,h//2):continue
             rowbits=rows[dy+anchor]
             if rowbits.bit_count()<threshold:continue
             for offset in range(stride-w+1):
@@ -529,12 +531,13 @@ def match(ref):
                     line=(row>>offset)&limit
                     common+=(line&t).bit_count()
                     count+=line.bit_count()
-                if 2*common>=(.79 if toast and size>=100 and not (accept.get() or accept_req.get()) else .85)*(count+size):
-                    if toast:
-                        ref['_match_x']=x-left+offset
-                        return y-pad+dy+anchor
-                    return True
-        return False
+                score=2*common/(count+size)
+                if score>=(.79 if toast and size>=100 else .85):
+                    if not toast:return True
+                    if not all_rows:return y-pad+dy+anchor
+                    matches.append((y-pad+dy+anchor,x-left+offset,score))
+                    break
+        return matches if all_rows else False
     now=mask(pixels((x,y,w,h)))
     old=set(ref['points'])
     return len(old)>=35 and 2*len(old & now)>=.85*(len(old)+len(now))
@@ -699,7 +702,7 @@ def tap_y():
 
 recent={k:[] for k in kinds}
 candidates={}
-def signature(row,kind):
+def signature(row,kind,match_x):
     # Keep only local masks of the message line and the time, never the full frame.
     sw=root.winfo_screenwidth()
     width=min(sw,round(370*sw/1440))
@@ -709,7 +712,7 @@ def signature(row,kind):
     raw=pixels((0,max(0,row-round(7*unit)),width,round(15*unit)))
     full=violet(raw) if kind=='cross' else mask(raw)
     ref=refs[kind]
-    x=ref.get('_match_x',ref['box'][0])
+    x=match_x
     edge=x+ref['box'][2]
     if kind=='request':
         nick={i for i in full if round(58*unit)<=i%width<x}
@@ -756,34 +759,23 @@ def history_cross(row):
                     if edges<=radius-1:return True
     return False
 
-def fresh(kind,row):
-    if not row:
-        candidates.pop(kind,None)
-        return False
+def fresh(kind,row,match_x):
     now=time.monotonic()
+    key=(kind,row)
     if history_cross(row):
-        if now>=history_until.get(kind,0):
+        if now>=history_until.get(key,0):
             log_event('История чата • пропущено • '+labels[kind])
-        history_until[kind]=now+1
-        candidates.pop(kind,None)
+        history_until[key]=now+1
         return False
-    if now<history_until.get(kind,0):return False
-    sig=signature(row,kind)
-    last=candidates.get(kind)
-    candidates[kind]=row
-    if last is not None and abs(row-last)>3:return False
-    # The same phrase must be detected twice. Background changes between
-    # frames must not reset the detection before duplicate filtering.
-    if last is None:return False
-    now=time.monotonic()
+    if now<history_until.get(key,0):return False
+    if not any(abs(row-old)<=3 for old in candidates.get(kind,())):return False
+    sig=signature(row,kind,match_x)
     records=recent[kind]
     records[:]=[(t,s) for t,s in records if now-t<600]
     for i,(_,s) in enumerate(records):
         if same_event(s,sig):
             records[i]=(now,s)
             return False
-    if records and now-records[-1][0]<2 and alike(sig[2],records[-1][1][2],.84) and alike(sig[0],records[-1][1][0],.75) and alike(sig[1],records[-1][1][1],.9):
-        return False
     if foreground()!=bound:return False
     records.append((now,sig))
     del records[:-48]
@@ -815,17 +807,31 @@ def squad_step():
                     hint.set('Нажата кнопка • проверь вступление')
         return
     found=[]
-    for k in kinds:
-        if k not in refs:continue
-        if fresh(k,match(refs[k])):found.append(k)
+    visible=0
+    summary=[]
+    for k,short in zip(kinds,('Заявки','Пригл.','Межфр.')):
+        if k not in refs:
+            summary.append(short+' —')
+            continue
+        if refs[k]['screen']!=[root.winfo_screenwidth(),root.winfo_screenheight()]:
+            summary.append(short+' масштаб!')
+            continue
+        rows=match(refs[k],all_rows=True) or []
+        summary.append(short+' '+str(len(rows)))
+        visible+=len(rows)
+        for row,x,score in rows:
+            if fresh(k,row,x):found.append((k,score))
+        candidates[k]=[row for row,x,score in rows]
+    scan_status.set('  ·  '.join(summary))
     if not found:return
-    pending_kind=found[0]
-    hint.set(labels[pending_kind])
-    for kind in found:
-        log_event('Распознано • '+labels[kind])
+    pending_kind=found[0][0]
+    for kind,score in found:
+        log_event('Распознано • '+labels[kind]+' • '+str(round(score*100))+'%')
         tg_send(labels[kind])
-    alert(labels[pending_kind])
-    if len(found)==1 and pending_kind!='cross' and allow(pending_kind).get() and foreground()==bound:
+    text=labels[pending_kind] if len(found)==1 else 'Новых событий: '+str(len(found))
+    hint.set(text)
+    alert(text)
+    if visible==1 and found[0][1]>=.85 and pending_kind!='cross' and allow(pending_kind).get() and foreground()==bound:
         if task is not None and note.get().startswith('Локация'):
             stop('Авточат остановлен • приглашение')
         if task is not None or any(win.GetAsyncKeyState(k)&32768 for k in (17,18,16,89,1)):
@@ -840,11 +846,19 @@ def cancel_pending():
     pending_until=0
     candidates.clear()
 
+scan_status=tk.StringVar(value='Наблюдение выключено')
 def monitor():
-    try:squad_step()
+    try:
+        if learning:scan_status.set('Настройка • F6 или Esc')
+        elif not watch.get():scan_status.set('Наблюдение выключено')
+        elif not bound:scan_status.set('Нажми F6 в игре')
+        elif foreground()!=bound:scan_status.set('Пауза • игра не активна')
+        elif pending_until:scan_status.set('Ожидаю подтверждение')
+        squad_step()
     except Exception as exc:
         cancel_pending()
         candidates.clear()
+        scan_status.set('Сбой захвата • повтор')
         hint.set('Сбой захвата, повторяю: '+str(exc)[:40])
     root.after(220,monitor)
 def toggle_squad():
@@ -852,6 +866,7 @@ def toggle_squad():
     else:squad.grid(row=15,column=0,columnspan=3,sticky='ew')
 put(tk.Button(text='Отряд  ▾',command=toggle_squad,bg='#293747'),14,0,3)
 squad=tk.Frame(root)
+tk.Label(squad,textvariable=scan_status,fg=blue,wraplength=265).grid(row=7,column=0,columnspan=2)
 tk.Checkbutton(squad,text='Уведомления',variable=watch,command=configure_squad,selectcolor='#22312e').grid(row=0,column=0)
 tk.Button(squad,text='Проверить звук',command=lambda:alert('Проверка звука'),bg='#293747').grid(row=0,column=1)
 training={}
