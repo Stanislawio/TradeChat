@@ -202,6 +202,10 @@ def calc(*_):
         q=[int(v.get() or '0') for v in counts]
         if min(q)<0:raise ValueError
     except ValueError:
+        exchange_details([0]*5,[0]*5,0)
+        estimate.config(text='—')
+        badge.config(text='—')
+        balance_after.config(text='—')
         total.set('Проверь числа')
         return
     n=sum(x*y for x,y in zip(p,q))
@@ -210,6 +214,7 @@ def calc(*_):
         n=net(n,True)
     total.set(f'{n:,} ₽'.replace(',',' '))
     badge.config(text=f'{sum(q)} шт.')
+    exchange_details(p,q,n)
     return n
 
 def switch(key):
@@ -258,32 +263,140 @@ for j,(k,title) in enumerate([('buy','Скупка'),('sell','Продажа')])
     tabs.columnconfigure(j,weight=1,uniform='tab')
     buttons[k]=Btn(tabs,text=title,font=bold,command=lambda k=k:switch(k))
     buttons[k].grid(row=0,column=j,sticky='ew',padx=(0,2) if not j else (2,0))
-head=put(tk.Frame(bg=T['card'],padx=10,pady=7),1,0,3)
+def trade_card(parent):
+    if ctk:
+        return ctk.CTkFrame(parent,fg_color=T['card'],border_color=T['line'],border_width=1,corner_radius=12)
+    return tk.Frame(parent,bg=T['card'],highlightbackground=T['line'],highlightthickness=1)
+
+def trade_label(parent,text='',color=None,size=12,mono=False,heavy=False,**kwargs):
+    return tk.Label(parent,text=text,bg=T['card'],fg=color or T['text'],
+        font=(MONO if mono else FONT,-size,'bold' if heavy else 'normal'),**kwargs)
+
+def projected_stock():
+    # Refresh cost bases only when the local ledger or another connection changed.
+    key=(db.total_changes,db.execute('PRAGMA data_version').fetchone()[0])
+    if getattr(projected_stock,'key',None)!=key:
+        projected_stock.stock=inventory()
+        projected_stock.key=key
+    return projected_stock.stock
+
+def exchange_details(p,q,n):
+    accent=mint if mode=='buy' else blue
+    gross=sum(a*b for a,b in zip(p,q))
+    for i,(price,qty) in enumerate(zip(p,q)):
+        subtotals[i].config(text=money(price*qty),fg=T['text'] if qty else T['text3'])
+        fields[i].config(fg=accent if qty else T['text2'],highlightcolor=accent)
+    composition(p,q)
+    if mode=='buy':
+        revenue=net(sum(a*b for a,b in zip(rates['sell'],q)),auction.get())
+        gain=revenue-gross
+        title='Прогноз прибыли'+(' с комиссией' if auction.get() else '')
+    else:
+        stock=projected_stock()
+        valid=all(qty<=u for qty,(u,c) in zip(q,stock))
+        gain=n-sum((c*qty+u//2)//u for qty,(u,c) in zip(q,stock) if u) if valid else None
+        title='Прибыль от продажи'
+    margin.config(text=title)
+    estimate.config(text='Не хватает на складе' if gain is None else ('+' if gain>0 else '')+money(gain),
+                    fg=T['plus'] if gain and gain>0 else '#FF8585' if gain is None or gain<0 else T['text2'])
+    cash=balance() if 'balance' in globals() else None
+    remaining=None if cash is None else cash+(-n if mode=='buy' else n)
+    balance_after.config(text='Задать баланс' if remaining is None else money(remaining),
+                         fg=blue if remaining is None else '#FF8585' if remaining<0 else T['text'])
+    if 'record_button' in globals() and record_button.cget('bg')!=accent:record_button.config(bg=accent)
+
+def composition(p,q):
+    mix.delete('all')
+    width=max(1,mix.winfo_width())
+    costs=[a*b for a,b in zip(p,q)]
+    value=sum(costs)
+    offset=0
+    for cost,color in zip(costs,GIFT_COLORS):
+        if cost and value:
+            end=offset+width*cost/value
+            mix.create_rectangle(offset,0,end,5,fill=color,outline='')
+            offset=end
+
+def step(i,delta):
+    counts[i].set(str(max(0,int(counts[i].get() or 0)+delta)))
+
+overview_panel=put(tk.Frame(root),1,0,3)
+head=trade_card(overview_panel)
+head.pack(fill='x')
 head.columnconfigure(0,weight=1)
-caption=tk.Label(head,bg=T['card'],fg=T['text2'])
-caption.grid(row=0,column=0,sticky='w')
-badge=tk.Label(head,bg=T['card'],fg=blue)
-badge.grid(row=0,column=1)
-amount=tk.Label(head,bg=T['card'],font=(MONO,26,'bold'),textvariable=total,cursor='hand2')
-amount.grid(row=1,column=0,columnspan=2,sticky='w')
+head.columnconfigure(1,weight=1)
+caption=trade_label(head,color=T['text2'],size=11,heavy=True)
+caption.grid(row=0,column=0,sticky='w',padx=14,pady=(10,0))
+badge=trade_label(head,color=blue,mono=True,heavy=True)
+badge.grid(row=0,column=1,sticky='e',padx=14,pady=(10,0))
+amount=trade_label(head,mono=True,size=42,heavy=True,textvariable=total,cursor='hand2')
+amount.grid(row=1,column=0,columnspan=2,sticky='w',padx=12)
 amount.bind('<Button-1>',lambda e:output())
-for i,s in enumerate(['ПОДАРОК','ЦЕНА, ₽','ШТУК']):
-    put(tk.Label(text=s,fg=T['text3'],font=(FONT,8,'bold'),pady=4),2,i)
+mix=tk.Canvas(head,height=5,width=1,bg=T['line'],highlightthickness=0)
+mix.grid(row=2,column=0,columnspan=2,sticky='ew',padx=15,pady=5)
+mix.bind('<Configure>',lambda e:composition(rates[mode],[int(v.get() or 0) for v in counts]))
+margin=trade_label(head,color=T['text2'])
+margin.grid(row=3,column=0,sticky='w',padx=(14,0))
+estimate=trade_label(head,mono=True,heavy=True)
+estimate.grid(row=3,column=1,sticky='e',padx=(0,14))
+quick=tk.Frame(head,bg=T['card'])
+quick.grid(row=4,column=0,columnspan=2,sticky='ew',padx=10,pady=(6,10))
+for j,(text,fn) in enumerate([('Копировать',output),('Озвучить',lambda:output(True))]):
+    quick.columnconfigure(j,weight=1,uniform='quick')
+    Btn(quick,text=text,command=fn).grid(row=0,column=j,sticky='ew',padx=2)
+scan_box=trade_card(overview_panel)
+scan_box.pack(fill='x',pady=(4,0))
+scan_box.columnconfigure(0,weight=1)
+subtotals=[]
+gift_images=[]
+gift_rows=[]
+validate_num=(root.register(lambda s:not s or (s.isdecimal() and len(s)<=12)),'%P')
 for i,name in enumerate(names):
     photos.append(tk.PhotoImage(data=icons[i]).subsample(2))
-    put(tk.Button(image=photos[i],text=' '+name,compound='left',anchor='w',bg=T['field'],pady=1,command=lambda i=i:fields[i].focus_set()),3+i)
-    for j,v in enumerate([prices[i],counts[i]]):
-        e=put(tk.Entry(validate="key",validatecommand=(root.register(lambda value:not value or value.isdecimal()),"%P"),textvariable=v,width=8,justify='center',font=(MONO,11,'bold') if j else (MONO,10),insertbackground='white',fg=mint if j else T['text'],bg=T['field'] if j else T['field'],highlightthickness=1,highlightcolor=mint,highlightbackground=T['btn_line']),3+i,j+1)
-        e.bind('<FocusIn>',lambda ev:ev.widget.select_range(0,'end'))
-        if j:
-            fields.append(e)
-            e.bind('<Return>',lambda ev,i=i:fields[(i+1)%5].focus_set())
-        v.trace_add('write',calc)
+    gift=put(trade_card(root),3+i,0,3)
+    gift_rows.append(gift)
+    gift.columnconfigure(3,weight=1)
+    tk.Frame(gift,width=3,bg=GIFT_COLORS[i]).grid(row=0,column=0,rowspan=2,sticky='ns',padx=(7,4),pady=8)
+    icon=trade_label(gift,image=photos[i],cursor='hand2')
+    icon.grid(row=0,column=1,rowspan=2,pady=4)
+    icon.bind('<Button-1>',lambda e,i=i:fields[i].focus_set())
+    gift_images.append(icon)
+    trade_label(gift,name,size=13,heavy=True).grid(row=0,column=2,sticky='w',padx=(5,0),pady=(5,0))
+    unit=tk.Frame(gift,bg=T['card'])
+    unit.grid(row=1,column=2,sticky='w',padx=(5,0),pady=(0,5))
+    price=tk.Entry(unit,textvariable=prices[i],width=7,validate='key',validatecommand=validate_num,
+                   font=(MONO,-12),bg=T['field'],fg=T['text2'],insertbackground='white',highlightcolor=blue,
+                   highlightthickness=1,highlightbackground=T['line'])
+    price.pack(side='left')
+    trade_label(unit,' ₽/шт',T['text3'],10).pack(side='left')
+    subtotal=trade_label(gift,mono=True,size=12,heavy=True,width=12,anchor='e')
+    subtotal.grid(row=0,column=3,rowspan=2,sticky='e',padx=5)
+    subtotals.append(subtotal)
+    for col,symbol,delta in [(4,'−',-1),(6,'+',1)]:
+        Btn(gift,text=symbol,command=lambda i=i,d=delta:step(i,d),width=2,pady=3).grid(
+            row=0,column=col,rowspan=2,sticky='ew',padx=(3,9 if col==6 else 3),pady=5,ipadx=4)
+    qty=tk.Entry(gift,textvariable=counts[i],width=5,justify='center',font=(MONO,-14,'bold'),
+                 bg=T['field'],insertbackground='white',validate='key',validatecommand=validate_num,
+                 highlightthickness=1,highlightbackground=T['btn_line'])
+    qty.grid(row=0,column=5,rowspan=2,ipady=6)
+    fields.append(qty)
+    for e in (price,qty):e.bind('<FocusIn>',lambda ev:ev.widget.select_range(0,'end'))
+    qty.bind('<Return>',lambda ev,i=i:fields[(i+1)%5].focus_set())
+    for v in (prices[i],counts[i]):v.trace_add('write',calc)
 root.iconphoto(True,photos[0])
-put(Btn(text='Очистить штуки',command=clear,bg=T['btn']),8)
-put(Btn(text='Копия',command=output,bg=T['btn']),8,1)
-put(Btn(text='Голос',command=lambda:output(True),bg=T['btn']),8,2)
-put(tk.Label(textvariable=status,fg=blue),9,0,3)
+balance_row=put(tk.Frame(root),8,0,3)
+balance_row.columnconfigure(1,weight=1)
+tk.Label(balance_row,text='Баланс после сделки',fg=T['text2'],font=(FONT,-12)).grid(row=0,column=0)
+balance_after=tk.Label(balance_row,font=(MONO,-13,'bold'),cursor='hand2')
+balance_after.grid(row=0,column=1,sticky='e')
+balance_after.bind('<Button-1>',lambda e:budget())
+put(tk.Label(textvariable=status,fg=blue,font=(FONT,-12)),9,0,3)
+def exchange_size(*_):
+    small=compact.get()
+    for widget in [quick,margin,estimate,*gift_images]:
+        if small:widget.grid_remove()
+        else:widget.grid()
+    for gift in gift_rows:gift.grid_configure(pady=1 if small else 2)
 loading=True
 switch('buy')
 import time
@@ -1244,24 +1357,97 @@ def overview(day):
 def send_summary():
     if tg and tg_on.get():tg_send(overview(today()))
     else:tg_status.set('Включи Telegram')
+period=tk.StringVar(value='День')
+def dashboard_data():
+    end=datetime.date.fromisoformat(today())
+    days=[end-datetime.timedelta(days=i) for i in range(6,-1,-1)]
+    daily_profit=dict(db.execute("SELECT substr(stamp,1,10),sum(profit) FROM deals WHERE stamp>=? AND stamp<? GROUP BY 1",
+                               (days[0].isoformat(),(end+datetime.timedelta(days=1)).isoformat())))
+    series=[daily_profit.get(day.isoformat(),0) for day in days]
+    result={'День':series[-1],'Неделя':sum(series),'Всё':profit()}
+    return days,series,result[period.get()]
+
+def draw_week(canvas,days,values):
+    canvas.delete('all')
+    step=canvas.winfo_width()/7
+    high=max(0,*values)
+    low=min(0,*values)
+    scale=58/max(1,high-low)
+    zero=6+high*scale if high!=low else 64
+    canvas.create_line(0,zero,step*7,zero,fill=T['line'])
+    for i,(day,value) in enumerate(zip(days,values)):
+        x=step*(i+.5)
+        color=T['plus'] if value>0 else '#FF8585' if value<0 else T['btn_line']
+        length=max(2,abs(value)*scale)
+        canvas.create_rectangle(x-step*.26,zero,x+step*.26,zero+(length if value<0 else -length),outline='',fill=color)
+        canvas.create_text(x,78,text=day.strftime('%d.%m'),fill=mint if i==6 else T['text2'],font=(MONO,-10))
+
 def refresh_book():
     for w in book.winfo_children():w.destroy()
-    action(book,balance_line()+' • изменить',budget).config(fg=T['alert'] if check_budget() else blue)
-    tk.Label(book,text='ПРИБЫЛЬ ЗА СЕГОДНЯ',fg=blue).pack()
-    tk.Label(book,text=money(profit(today())),font=(MONO,20,'bold'),fg=mint).pack()
-    tk.Label(book,text='За всё время   '+money(profit())).pack()
-    grid=tk.Frame(book,bg=T['card'],padx=6,pady=6)
-    grid.pack(fill='x',pady=6)
-    grid.columnconfigure(0,weight=1)
+    days,series,gain=dashboard_data()
+    def select(key):
+        period.set(key)
+        refresh_book()
+    bar=tk.Frame(book)
+    bar.pack(fill='x',pady=(0,6))
+    for i,key in enumerate(('День','Неделя','Всё')):
+        bar.columnconfigure(i,weight=1,uniform='period')
+        Btn(bar,text=key,bg=mint if key==period.get() else T['btn'],
+            command=lambda key=key:select(key)).grid(row=0,column=i,sticky='ew',padx=2)
+    graph=trade_card(book)
+    graph.pack(fill='x')
+    graph.columnconfigure(0,weight=1)
+    title={'День':'СЕГОДНЯ','Неделя':'ЗА 7 ДНЕЙ','Всё':'ЗА ВСЁ ВРЕМЯ'}[period.get()]
+    trade_label(graph,'ПРИБЫЛЬ '+title,T['text2'],11,heavy=True).grid(row=0,column=0,sticky='w',padx=13,pady=(10,0))
+    trade_label(graph,money(gain),mint if gain>=0 else '#FF8585',29,True,True).grid(row=1,column=0,sticky='w',padx=12)
+    legend=trade_label(graph,'По дням за последнюю неделю',T['text2'],11)
+    legend.grid(row=2,column=0,sticky='w',padx=13)
+    canvas=tk.Canvas(graph,width=350,height=90,bg=T['card'],highlightthickness=0)
+    canvas.grid(row=3,column=0,sticky='ew',padx=10,pady=(1,6))
+    canvas.bind('<Configure>',lambda e:draw_week(canvas,days,series))
+    def describe_day(e):
+        i=min(6,max(0,e.x*7//canvas.winfo_width()))
+        legend.config(text=days[i].strftime('%d.%m.%Y')+'   •   '+money(series[i]))
+    canvas.bind('<Motion>',describe_day)
+    canvas.bind('<Leave>',lambda e:legend.config(text='По дням за последнюю неделю'))
+    stock=inventory()
+    summary=tk.Frame(book)
+    summary.pack(fill='x',pady=6)
+    cash=balance()
+    for i,(name,value,color) in enumerate([('БАЛАНС  /  ИЗМЕНИТЬ',money(cash) if cash is not None else 'Задать', '#FF8585' if check_budget() else blue),
+                                           ('НА СКЛАДЕ • '+str(sum(u for u,c in stock))+' шт.',money(sum(c for u,c in stock)),T['text'])]):
+        summary.columnconfigure(i,weight=1,uniform='summary')
+        item=trade_card(summary)
+        item.grid(row=0,column=i,sticky='ew',padx=(0,3) if not i else (3,0))
+        for j,widget in enumerate([trade_label(item,name,T['text2'],10,heavy=True),trade_label(item,value,color,15,True,True)]):
+            widget.grid(row=j,column=0,sticky='w',padx=10,pady=(7,0) if not j else (1,7))
+            if i==0:
+                widget.config(cursor='hand2')
+                widget.bind('<Button-1>',lambda e:budget())
+    grid=trade_card(book)
+    grid.pack(fill='x')
+    grid.columnconfigure(1,weight=1)
     def line(i,values):
-        for j,val in enumerate(values):
-            tk.Label(grid,text=val,bg=T['card'],fg=blue if not i else mint if j==3 else 'white',pady=4).grid(row=i,column=j,padx=3,sticky='e' if j else 'w')
-    line(0,['Склад','Шт.','Средняя','Мин.'])
-    for i,(u,c) in enumerate(inventory()):
+        for j,value in enumerate(values):
+            color=T['text2'] if not i else mint if j==3 else T['text']
+            trade_label(grid,value,color,12 if i else 10,bool(i and j),not i).grid(row=i,column=j+1,sticky='e' if j else 'w',padx=8,pady=(9,4) if not i else (4,5))
+    line(0,['ПОДАРОК','ШТ.','СРЕДНЯЯ','МИН. ЦЕНА'])
+    for i,(u,c) in enumerate(stock):
+        tk.Frame(grid,bg=GIFT_COLORS[i],width=3,height=14).grid(row=i+1,column=0,padx=(10,0))
         basis=(c+u-1)//u if u else rates['buy'][i]
-        line(i+1,[names[i],u,round(c/u) if u else '—',(basis*100+94)//95 if auction.get() else basis])
-    Check(book,text='Аукцион • комиссия 5%',variable=auction,command=lambda:(calc(),refresh_book()),selectcolor=T['field']).pack()
-    tk.Label(book,fg=blue,wraplength=285,text='Мин. — цена за штуку без убытка. При пустом складе берётся цена скупки.').pack()
+        line(i+1,[names[i],u,money(round(c/u)) if u else '—',money((basis*100+94)//95 if auction.get() else basis)])
+    Check(book,text='Аукцион • комиссия 5%',variable=auction,command=lambda:(calc(),refresh_book()),selectcolor=T['field']).pack(anchor='w',pady=(7,2))
+    tk.Label(book,fg=T['text2'],font=(FONT,-11),text='Без остатка минимум рассчитан по цене скупки.').pack(anchor='w')
+    recent_box=trade_card(book)
+    recent_box.pack(fill='x',pady=7)
+    recent_box.columnconfigure(1,weight=1)
+    trade_label(recent_box,'ПОСЛЕДНИЕ СДЕЛКИ',T['text2'],11,heavy=True).grid(row=0,column=0,columnspan=3,sticky='w',padx=10,pady=7)
+    rows=db.execute('SELECT stamp,side,fee,amount FROM deals ORDER BY id DESC LIMIT 3').fetchall()
+    if not rows:trade_label(recent_box,'Здесь появятся записанные сделки',T['text3']).grid(row=1,column=0,columnspan=3,padx=10,pady=(0,10))
+    for i,(stamp,side,fee,n) in enumerate(rows,1):
+        trade_label(recent_box,stamp[8:10]+'.'+stamp[5:7]+'  '+stamp[11:16],T['text2'],11,True).grid(row=i,column=0,padx=10,pady=(0,6))
+        trade_label(recent_box,'Скупка' if side=='buy' else 'Аукцион' if fee else 'Продажа').grid(row=i,column=1,sticky='w',pady=(0,6))
+        trade_label(recent_box,('−' if side=='buy' else '+')+money(n),T['text'] if side=='buy' else T['plus'],12,True).grid(row=i,column=2,sticky='e',padx=10,pady=(0,6))
     action(book,'История сделок',history)
     action(book,'Отправить итог дня в Telegram',send_summary)
 def history():
@@ -1310,12 +1496,16 @@ options=put(tk.Frame(root),18,0,3)
 deal=put(tk.Frame(root),19,0,3)
 deal.columnconfigure(1,weight=1)
 fee_button=Check(deal,text='Аукцион 5%',variable=auction,command=lambda:(calc(),page('Обмен')),selectcolor=T['field'])
-fee_button.grid(row=0,column=0)
-Btn(deal,text='Записать сделку',command=record,bg=mint,fg=bg,pady=6).grid(row=0,column=1,sticky='ew')
+fee_button.grid(row=0,column=0,columnspan=2,sticky='w',pady=(0,4))
+Btn(deal,text='Очистить',command=clear,bg=T['btn'],pady=10).grid(row=1,column=0,sticky='nsew',padx=(0,6),ipadx=12)
+record_button=Btn(deal,text='Записать сделку',command=record,bg=mint,fg=bg,**({'height':50} if ctk else {'pady':12}))
+record_button.grid(row=1,column=1,sticky='ew')
 groups.update({17:[book],18:[options],19:[deal]})
 nav=put(tk.Frame(root),20,0,3)
 tools=put(tk.Frame(root),21,0,3)
 compact=option('compact')
+compact.trace_add('write',exchange_size)
+exchange_size()
 shots=option('shots')
 ocr=option('ocr',True)
 daily=option('daily')
@@ -1568,6 +1758,7 @@ def budget():
         assist.set('')
         check_budget()
         w.destroy()
+        calc()
         refresh_book()
     action(w,'Сохранить',save)
 def popup(title):
@@ -2202,15 +2393,31 @@ def use_quote():
     stop_scan()
     for v,n in zip(counts,q):v.set(str(n))
     assist.set('Сверь состав перед обменом')
-row=tk.Frame(deal)
-row.grid(row=1,column=0,columnspan=2,sticky='ew',pady=2)
+row=tk.Frame(scan_box,bg=T['card'])
+row.grid(row=1,column=0,sticky='ew',padx=7,pady=(0,7))
 for i,(label,fn) in enumerate([('Считать',toggle_scan),('В расчёт',use_quote),(side,choose_side),('⚙',scanner_settings)]):
     row.columnconfigure(i,weight=1)
     b=Btn(row,text=label,command=fn,pady=4,padx=3,bg=T['btn'])
     b.grid(row=0,column=i,sticky='ew',padx=1)
     if i==0:scan_button=b
+    if i==1:b.config(bg=blue,fg=bg)
     if i==2:side_button=b
-tk.Label(deal,textvariable=assist,fg=blue,wraplength=285).grid(row=2,column=0,columnspan=2)
+scan_title=tk.Frame(scan_box,bg=T['card'])
+scan_title.grid(row=0,column=0,sticky='ew',padx=10,pady=(6,3))
+scan_title.columnconfigure(1,weight=1)
+regions=tk.Canvas(scan_title,width=34,height=21,bg=T['card'],highlightthickness=0)
+regions.grid(row=0,column=0)
+scan_summary=trade_label(scan_title,color=blue,wraplength=290)
+scan_summary.grid(row=0,column=1,sticky='w',padx=8)
+def render_scan(*_):
+    regions.delete('all')
+    regions.create_rectangle(0,0,33,20,outline=T['text3'])
+    for name,rect in [('Слева вверху',(3,3,15,9)),('Слева внизу',(3,11,15,17)),('Справа',(17,3,30,17))]:
+        regions.create_rectangle(*rect,fill=blue if name in screen_quotes else T['line'],outline='')
+    scan_summary.config(text=assist.get() or ('Автопоиск подарков' if auto_reader.get() else 'Поиск подарков'))
+assist.trace_add('write',render_scan)
+render_scan()
+exchange_details(rates[mode],[0]*5,0)
 preview=tk.Label(head,bg=T['card'],fg=mint,font=(MONO,12,'bold'),anchor='w',justify='left',cursor='hand2')
 preview.grid(row=0,column=0,columnspan=2,rowspan=2,sticky='nsew')
 preview.grid_remove()
