@@ -77,6 +77,7 @@ def inventory():
 def profit(day=None):
     return db.execute('SELECT coalesce(sum(profit),0) FROM deals'+(' WHERE substr(stamp,1,10)=?' if day else ''),(day,) if day else ()).fetchone()[0]
 def record():
+    if scanning:return assist.set('Сначала «В расчёт» или «Стоп»')
     n=calc()
     if n is None:return
     q=[int(v.get() or 0) for v in counts]
@@ -96,6 +97,7 @@ def record():
     finally:
         if db.in_transaction:db.rollback()
     clear()
+    after_trade()
     status.set('Записано • '+money(n) if mode=='buy' else 'Прибыль • '+money(gain))
 
 def calc(*_):
@@ -106,6 +108,9 @@ def calc(*_):
         if min(p)<0:raise ValueError
         if rates[mode]!=p or not file.exists():
             rates[mode]=p
+            if 'auto_ad' in globals():
+                generate_ad()
+                if scanning:invalidate()
             try:
                 tmp=file.with_suffix('.tmp')
                 tmp.write_text(json.dumps(rates),'utf8')
@@ -131,6 +136,7 @@ def switch(key):
         return
     loading=True
     mode=key
+    if 'scanning' in globals():stop_scan()
     if 'fee_button' in globals():
         page('Обмен')
     for var,v in zip(prices,rates[key]):var.set(str(v))
@@ -141,6 +147,7 @@ def switch(key):
     amount.config(fg=color)
     loading=False
     calc()
+    if 'auto_ad' in globals():generate_ad()
     fields[0].focus_set()
     fields[0].select_range(0,'end')
 
@@ -238,6 +245,7 @@ def sync_repeat():
     editor.config(state=state)
     menu.config(state=state)
     if repeat_last.get():
+        if 'auto_ad' in globals():auto_ad.set(False)
         note.set('Проверь канал и последнее сообщение перед F7')
     else:note.set('F7 — запуск • F10 — стоп')
 tk.Checkbutton(panel,text='Из истории: Enter → ↑ → Enter',variable=repeat_last,
@@ -387,6 +395,10 @@ def tick():
         down={k for k in (17,117,118,121,27) if win.GetAsyncKeyState(k)&32768}
         new=down-previous
         previous=down
+        if new & {121,27,118,117}:
+            if resume_job:note.set('Возврат отменён • F7 для запуска')
+            cancel_resume()
+            stop_scan()
         bind=117 in new
         start=118 in new
         if new & {121,27} and (accept.get() or accept_req.get() or learning or pending_until):
@@ -402,7 +414,7 @@ def tick():
             elif time.monotonic()>=due:
                 wait=next(task)
                 due=time.monotonic()+wait/1000
-        elif bind and (watch.get() or panel.winfo_manager() or squad.winfo_manager() or learning):
+        elif bind:
             bind_game()
             if bound and bound==foreground():
                 hint.set('Игра привязана')
@@ -422,7 +434,7 @@ if sys.platform=='win32':
     root.protocol('WM_DELETE_WINDOW',lambda:(stop(''),root.destroy()))
 from tkinter import filedialog,messagebox
 import tempfile,zipfile
-VERSION='2.0.0'
+VERSION='2.1.0'
 script=Path(__file__).resolve()
 backup=script.with_name('gifts.previous.py')
 def checked(data):
@@ -887,6 +899,9 @@ def squad_step():
         candidates[k]=[row for row,x,score in rows]
     scan_status.set('  ·  '.join(summary))
     if not found:return
+    if auto_pause.get() and (task is not None or resume_job):
+        pause_for_trade()
+        if any(item[2] for item in found):cancel_resume()
     pending_kind=found[0][0]
     for kind,score,history,row,x in found:
         suffix=' • из истории чата' if history else ''
@@ -895,7 +910,7 @@ def squad_step():
     text=labels[pending_kind] if len(found)==1 else 'Новых событий: '+str(len(found))
     hint.set(text)
     alert(text)
-    if visible==1 and not found[0][2] and found[0][1]>=.85 and pending_kind!='cross' and allow(pending_kind).get() and foreground()==bound:
+    if not scanning and visible==1 and not found[0][2] and found[0][1]>=.85 and pending_kind!='cross' and allow(pending_kind).get() and foreground()==bound:
         if task is not None and note.get().startswith('Локация'):
             stop('Авточат остановлен • приглашение')
         if task is not None or any(win.GetAsyncKeyState(k)&32768 for k in (17,18,16,89,1)):
@@ -1146,6 +1161,7 @@ def send_summary():
     else:tg_status.set('Включи Telegram')
 def refresh_book():
     for w in book.winfo_children():w.destroy()
+    action(book,balance_line()+' • изменить',budget).config(fg='#ffce72' if check_budget() else blue)
     tk.Label(book,text='ПРИБЫЛЬ ЗА СЕГОДНЯ',fg=blue).pack()
     tk.Label(book,text=money(profit(today())),font=('Segoe UI',18,'bold'),fg=mint).pack()
     tk.Label(book,text='За всё время   '+money(profit())).pack()
@@ -1184,6 +1200,8 @@ def history():
         if rows and messagebox.askyesno('Отмена','Отменить последнюю сделку?\n'+box.get(0),parent=w):
             db.execute('DELETE FROM deals WHERE id=? AND id=(SELECT max(id) FROM deals)',(rows[0][0],))
             w.destroy()
+            check_budget(True)
+            if push_stock.get():tg_send(stock_text())
             refresh_book()
             history()
     rows=db.execute('SELECT * FROM deals ORDER BY id DESC').fetchall()
@@ -1234,6 +1252,8 @@ current='Обмен'
 def page(key):
     global current
     if task is not None and key!='Чат':stop('Остановлено • смена вкладки')
+    if 'scanning' in globals() and key!='Обмен':stop_scan()
+    if 'resume_job' in globals() and key!='Чат' and resume_job:cancel_resume()
     current=key
     if key=='Склад':refresh_book()
     for i,widgets in groups.items():
@@ -1256,6 +1276,8 @@ for i,key in enumerate(pages):
     b.grid(row=0,column=i,sticky='ew',padx=1)
     navbuttons[key]=b
 def mini():
+    cancel_resume()
+    stop_scan()
     if task is not None:stop('Остановлено • свёрнуто')
     bubble.config(text='◆  TradeChat',bg=mint)
     for w in root.grid_slaves():
@@ -1326,7 +1348,7 @@ def read_name(data):
     out=subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-EncodedCommand',cmd],
         input=base64.b64encode(data)+b'\n',capture_output=True,timeout=5,creationflags=0x08000000,check=True)
     name=''.join(base64.b64decode(out.stdout).decode().split())
-    return name if re.fullmatch(r'[\w.-]{2,32}',name) else ''
+    return name if re.fullmatch(r'[\w.×-]{1,32}',name) else ''
 def photo_api(token,chat,text,data):
     boundary=secrets.token_hex(20)
     body=bytearray()
@@ -1411,6 +1433,493 @@ def daily_check():
                 tg_tasks.put((tg_generation,'send',config,'TradeChat • '+overview(day)))
     finally:root.after(300000,daily_check)
 
+# Trading assistant. No trade input is generated.
+auto_pause=option('pause_on_squad',True)
+auto_return=option('resume_after_record')
+auto_ad=option('price_ad')
+low_notify=option('low_notify')
+exit_notify=option('exit_notify')
+push_stock=option('push_stock')
+copy_quote=option('quote_copy')
+assist=tk.StringVar()
+paused_game=None
+resume_job=None
+def balance():
+    if 'cash_base' not in prefs:return None
+    return prefs['cash_base']+flow()
+def flow():
+    return db.execute("SELECT coalesce(sum(CASE WHEN side='sell' THEN amount ELSE -amount END),0) FROM deals").fetchone()[0]
+def balance_line():
+    cash=balance()
+    return 'Баланс не задан' if cash is None else 'Баланс  '+money(cash)
+def stock_text():
+    return balance_line()+'\n'+'\n'.join(f'{name}  {stock[0]} шт.' for name,stock in zip(names,inventory()))
+def check_budget(notify=False):
+    cash=balance()
+    limit=prefs.get('limit',0)
+    low=cash is not None and cash<=limit
+    if low:
+        assist.set('Мало денег • '+money(cash))
+        if notify and low_notify.get() and not prefs.get('low_seen'):tg_send('Мало денег • '+balance_line())
+    if low!=prefs.get('low_seen',False):
+        prefs['low_seen']=low
+        save_view()
+    return low
+def budget():
+    w=popup('Бюджет')
+    inputs=[]
+    for title,v in [('Деньги сейчас, ₽',balance()),('Предупредить при остатке, ₽',prefs.get('limit',0))]:
+        tk.Label(w,text=title,fg=blue).pack()
+        e=tk.Entry(w,bg='#293747',insertbackground='white')
+        e.pack(fill='x',pady=4)
+        e.insert(0,'' if v is None else str(v))
+        inputs.append(e)
+    def save():
+        vals=[''.join(e.get().split()) for e in inputs]
+        if any(not s.isdecimal() or len(s)>15 for s in vals):
+            return messagebox.showwarning('Бюджет','Введи две суммы целыми числами.',parent=w)
+        prefs.update(cash_base=int(vals[0])-flow(),limit=int(vals[1]),low_seen=False)
+        save_view()
+        assist.set('')
+        check_budget()
+        w.destroy()
+        refresh_book()
+    action(w,'Сохранить',save)
+def popup(title):
+    w=tk.Toplevel(root)
+    w.title('TradeChat • '+title)
+    w.attributes('-topmost',True)
+    w.config(bg=bg,padx=12,pady=10)
+    return w
+def ad_text():
+    p=rates[mode]
+    side='WTB' if mode=='buy' else 'WTS'
+    tail=f'Остальные/Others {p[2]}' if len(set(p[2:]))==1 else f'Обыч/Regular {p[2]} | Мал/Small {p[3]} | Скром/Modest {p[4]}'
+    return f'{side} GIFTS | Огромный/Huge {p[0]} | Большой/Large {p[1]} | {tail}'
+ad_active=False
+def generate_ad():
+    global ad_active
+    if auto_ad.get():
+        if not ad_active:
+            if 'draft' not in prefs:
+                prefs['draft']=editor.get('1.0','end-1c')
+                save_view()
+            ad_active=True
+        repeat_last.set(False)
+        sync_repeat()
+        editor.delete('1.0','end')
+        editor.insert('1.0',ad_text())
+    elif ad_active:
+        ad_active=False
+        editor.config(state='normal')
+        editor.delete('1.0','end')
+        editor.insert('1.0',prefs.pop('draft',''))
+        sync_repeat()
+        save_view()
+def cancel_resume():
+    global paused_game,resume_job
+    if resume_job:
+        root.after_cancel(resume_job)
+        resume_job=None
+    paused_game=None
+def pause_for_trade():
+    global paused_game
+    if resume_job:cancel_resume()
+    if task is not None:
+        paused_game=target if note.get().startswith('Локация') and chat_on.get() and not turn_on.get() and not travel.get() and not repeat_last.get() else None
+        stop('Пауза • обмен')
+        assist.set('Чат на паузе')
+def after_trade():
+    global resume_job
+    stop_scan()
+    assist.set('')
+    check_budget(True)
+    if push_stock.get():tg_send(stock_text())
+    if paused_game and auto_return.get() and paused_game==bound and not repeat_last.get() and messagebox.askyesno('Авточат','Обмен в игре закрыт? Вернуть чат через 8 секунд?',parent=root,default='no'):
+        note.set('Вернись в игру за 8 с • F10 отмена')
+        page('Чат')
+        resume_job=root.after(8000,resume_chat)
+    else:cancel_resume()
+def resume_chat():
+    global resume_job
+    resume_job=None
+    ok=(auto_return.get() and paused_game and foreground()==paused_game==bound and
+        current=='Чат' and panel.winfo_manager() and not (task or learning or pending_until or scanning or updating) and
+        chat_on.get() and not (repeat_last.get() or turn_on.get() or travel.get()))
+    cancel_resume()
+    if ok:begin()
+    else:note.set('Чат на паузе • F7 для запуска')
+def check_game():
+    global bound
+    try:
+        if bound:
+            pid=ctypes.c_ulong()
+            win.GetWindowThreadProcessId(bound[0],ctypes.byref(pid))
+            if pid.value!=bound[1]:
+                bound=None
+                cancel_resume()
+                stop_scan()
+                stop('Окно игры закрыто')
+                assist.set('Окно игры закрыто')
+                if exit_notify.get():tg_send('Привязанное окно игры закрыто')
+    finally:root.after(2500,check_game)
+
+commands=option('private_commands')
+requests_in=queue.Queue()
+command_results=queue.Queue()
+polling=False
+offset=0
+command_generation=None
+commands_since=time.time()
+def command_worker():
+    while True:
+        gen,token,first=requests_in.get()
+        try:result=tg_api(token,'getUpdates',{'offset':first,'limit':100,'timeout':0})
+        except Exception:result=None
+        command_results.put((gen,result))
+def valid_query(update,owner,since):
+    msg=update.get('message',{})
+    chat=msg.get('chat',{})
+    if not owner or chat.get('type')!='private' or owner!=chat.get('id') or owner!=msg.get('from',{}).get('id'):return
+    if msg.get('date',0)<int(since) or msg.get('forward_origin'):return
+    cmd=msg.get('text','').strip().lower()
+    if cmd in ('/balance','/stock'):return cmd
+def command_poll():
+    global polling,offset,command_generation,commands_since
+    try:
+        active=commands.get() and tg_on.get() and tg and not (tg_window and tg_window.winfo_exists())
+        if command_generation!=tg_generation:
+            command_generation=tg_generation
+            offset=0
+            commands_since=time.time()
+        if not active:commands_since=time.time()
+        while not command_results.empty():
+            gen,result=command_results.get()
+            polling=False
+            if not active or gen!=tg_generation:continue
+            if result is None:
+                log_event('Не удалось получить команды Telegram')
+                continue
+            valid=set()
+            for upd in result:
+                offset=max(offset,upd['update_id']+1)
+                cmd=valid_query(upd,tg.get('chat_id'),max(commands_since,time.time()-90))
+                if cmd:valid.add(cmd)
+            if '/stock' in valid:tg_send(stock_text())
+            elif '/balance' in valid:tg_send(balance_line())
+        if active and not polling:
+            requests_in.put((tg_generation,tg['token'],offset))
+            polling=True
+    finally:root.after(5000,command_poll)
+threading.Thread(target=command_worker,daemon=True).start()
+root.after(5000,command_poll)
+
+def preferences():
+    w=popup('Помощник')
+    for text,var in [('Пауза чата при заявке или приглашении',auto_pause),
+                     ('Вернуть текстовый чат через 8 с после записи',auto_return),
+                     ('Объявление по ценам вместо своего текста',auto_ad),
+                     ('Копировать сумму распознанных стопок',copy_quote),
+                     ('Telegram • остаток ниже порога',low_notify),
+                     ('Telegram • команды /balance и /stock',commands),
+                     ('Telegram • баланс и склад после сделки',push_stock),
+                     ('Telegram • закрытие окна игры',exit_notify)]:
+        tk.Checkbutton(w,text=text,variable=var,command=generate_ad if var==auto_ad else None,selectcolor='#22312e').pack(anchor='w',pady=3)
+    tk.Label(w,wraplength=330,fg=blue,text='Автовозврат работает только для обычного текста без поворота и истории. Закрой обмен до записи. F10 отменяет возврат.').pack()
+    action(w,'Баланс и склад в Telegram',lambda:tg_send(stock_text()) if tg and tg_on.get() else tg_status.set('Включи Telegram'))
+    action(w,'Настроить распознавание',scanner_settings)
+action(options,'Помощник и автоматизация',preferences)
+tk.Button(panel,text='Автоматизация',command=preferences,bg='#293747').grid(row=20,column=0,columnspan=2,sticky='ew')
+auto_ad.trace_add('write',lambda *_:root.after_idle(generate_ad))
+generate_ad()
+check_budget()
+
+# Local, user-defined slots. Each slot consists of a gift patch and a count box.
+slotfile=file.with_name('slots.json')
+slots=read(slotfile).get('slots',[])
+scanning=False
+scan_key=None
+scan_result=None
+scan_time=0
+scan_token=0
+last_copy=None
+scan_jobs=queue.Queue()
+scan_answers=queue.Queue()
+def sample_icon(raw,w,h):
+    result=[]
+    for j in range(12):
+        for i in range(12):
+            pos=4*(int((j+.5)*h/12)*w+int((i+.5)*w/12))
+            result.extend(raw[pos:pos+3])
+    return result
+def identify(icon):
+    scores={}
+    for slot in slots:
+        score=sum(abs(a-b) for a,b in zip(icon,slot['icon']))/len(icon)
+        k=slot['kind']
+        scores[k]=min(score,scores.get(k,999))
+    best=sorted((v,k) for k,v in scores.items())
+    if not best or best[0][0]>19 or (len(best)>1 and best[1][0]-best[0][0]<5):return None
+    return best[0][1]
+def scanner_settings():
+    w=popup('Образцы обмена')
+    tk.Label(w,text='Открой обмен и нажми F6 в игре. Выбери вид подарка ниже и вернись в игру за 4 с. На снимке выдели значок без цифр, затем область количества с запасом под все цифры.',fg=blue,wraplength=310).pack()
+    def schedule(k):
+        if not bound:return messagebox.showwarning('Привязка','Нажми F6 в игре.',parent=w)
+        stop_scan()
+        pause_for_trade()
+        w.destroy()
+        page('Обмен')
+        assist.set('Снимок через 4 с • вернись в игру')
+        root.after(4000,lambda:calibrate(k))
+    for i,name in enumerate(names):action(w,'+ '+name,lambda k=i:schedule(k))
+    tk.Label(w,text=f'Позиций под наблюдением • {len(slots)}').pack()
+    def remove():
+        if slots:
+            stop_scan()
+            slots.pop()
+            replace(slotfile,json.dumps({'slots':slots}).encode())
+            w.destroy()
+            scanner_settings()
+    action(w,'Убрать последнюю позицию',remove)
+def calibrate(k):
+    if not bound or foreground()!=bound or task:return assist.set('Нет игры в фокусе • повтори настройку')
+    w,h=root.winfo_screenwidth(),root.winfo_screenheight()
+    raw=pixels((0,0,w,h))
+    if foreground()!=bound:return assist.set('Окно изменилось')
+    rgb=bytearray(w*h*3)
+    for i in range(3):rgb[i::3]=raw[2-i::4]
+    top=tk.Toplevel(root)
+    top.overrideredirect(True)
+    top.attributes('-topmost',True)
+    top.geometry(f'{w}x{h}+0+0')
+    canvas=tk.Canvas(top,width=w,height=h,highlightthickness=0)
+    canvas.pack()
+    canvas.photo=tk.PhotoImage(data=f'P6 {w} {h} 255\n'.encode()+rgb,format='PPM')
+    canvas.create_image(0,0,image=canvas.photo,anchor='nw')
+    text=canvas.create_text(w//2,36,text='1/2  Значок подарка без цифр • Esc отмена',fill='yellow',font=bold)
+    rect=canvas.create_rectangle(0,0,0,0,outline='cyan',width=2)
+    boxes=[]
+    start=[]
+    def finish(e):
+        x,r=sorted((start[0],e.x))
+        y,b=sorted((start[1],e.y))
+        if not(0<=x<r<=w and 0<=y<b<=h and 8<=r-x<=300 and 7<=b-y<=200):return
+        boxes.append([x,y,r-x,b-y])
+        if len(boxes)==1:
+            canvas.itemconfig(text,text='2/2  Только количество этой стопки • Esc отмена')
+            return
+        x,y,a,c=boxes[0]
+        patch=b''.join(raw[4*(j*w+x):4*(j*w+x+a)] for j in range(y,y+c))
+        slot=dict(screen=[w,h],kind=k,icon=sample_icon(patch,a,c),boxes=boxes)
+        for i,old in enumerate(slots):
+            u,v,m,n=old['boxes'][0]
+            if abs(u+m/2-x-a/2)<min(m,a)/2 and abs(v+n/2-y-c/2)<min(n,c)/2:
+                slots[i]=slot
+                break
+        else:slots.append(slot)
+        top.destroy()
+        replace(slotfile,json.dumps({'slots':slots}).encode())
+        while side!='Свои':choose_side()
+        assist.set(f'Сохранено позиций • {len(slots)}')
+    canvas.bind('<ButtonPress-1>',lambda e:start.__setitem__(slice(None),[e.x,e.y]))
+    canvas.bind('<B1-Motion>',lambda e:canvas.coords(rect,*start,e.x,e.y))
+    canvas.bind('<ButtonRelease-1>',finish)
+    top.bind('<Escape>',lambda e:(top.destroy(),assist.set('Настройка отменена')))
+    top.focus_force()
+# Fixed UI scale only. Offsets are relative to the centre of the game.
+side=prefs.get('side','Низ' if not slots else 'Свои')
+def choose_side():
+    global side
+    stop_scan()
+    side={'Низ':'Верх','Верх':'Свои','Свои':'Низ'}[side]
+    prefs['side']=side
+    save_view()
+    side_button.config(text=side)
+    assist.set({'Верх':'Верхние 3 ряда • проверь сторону','Низ':'Нижние 3 ряда • проверь сторону','Свои':'Ручные образцы'}[side])
+def grid_item(raw,stride,left,top,cols,rows):
+    # Sample the lower area to exclude white labels, stack counts and clock.
+    colors=[]
+    for y in range(top+(53 if rows==2 else 20),top+rows*76-14,3):
+        for x in range(left+cols*14,left+cols*60,3):
+            pos=4*(y*stride+x)
+            b,g,r=raw[pos:pos+3]
+            colors.append((r,g,b))
+    def ratio(fn):return sum(fn(*c) for c in colors)/len(colors)
+    if rows==2:
+        if ratio(lambda r,g,b:r>=55 and r>1.8*g and r>1.6*b)>.23:return 0
+        if ratio(lambda r,g,b:g>r+6 and g>b-3 and g>28)>.085 and ratio(lambda r,g,b:abs(g-r)<15 and 55<g<190)>.26:return 1
+    elif cols==2:
+        if ratio(lambda r,g,b:b>r+10 and g>r+9 and b>50)>.26:return 2
+        if ratio(lambda r,g,b:r>g+5 and g>b+8 and r>=55)>.32:return 3
+    elif ratio(lambda r,g,b:r>g+6 and g>b+4 and r>=125)>.19:return 4
+    return None
+def grid_slots():
+    sw,sh=root.winfo_screenwidth(),root.winfo_screenheight()
+    if abs(sw-1440)>2 or abs(sh-1200)>2:raise ValueError()
+    raw=pixels((83,251 if side=='Верх' else 658,592,260))
+    def area(x,y,w,h):
+        return b''.join(raw[(j*592+x)*4:(j*592+x+w)*4] for j in range(y,y+h))
+    def blank(x,y,h):
+        p=area(x+6,y+3,62,h-6)
+        return sum(18<=r<=46 for r in p[2::4])>.98*(len(p)//4) and max(p[2::4])<76
+    def divider(x,y,vertical):
+        for d in (-2,-1,0,1,2):
+            line=area(x+d,y+4,1,67) if vertical else area(x+4,y+d,65,1)
+            if sum(r<14 for r in line[2::4])>.85*(len(line)//4):return True
+        return False
+    # A cropped fourth row or a partially visible stack cannot be priced.
+    if not all(blank(col*74,228,32) for col in range(8)):return None
+    keys=[]
+    used=set()
+    for j in range(3):
+        for i in range(8):
+            if (i,j) in used:continue
+            x,y=i*74,j*76
+            if blank(x,y,76):continue
+            cols=1 if i==7 or divider(x+74,y,True) else 2
+            rows=1 if j==2 or divider(x,y+76,False) else 2
+            if rows==2 and cols==1:return None
+            k=grid_item(raw,592,x,y,cols,rows)
+            if k is None:return None
+            for a in range(cols):
+                for b in range(rows):used.add((i+a,j+b))
+            # White digits are right aligned and end with x.
+            w,h=52,16
+            bits=mask(area(x+cols*74-w-2,y+3,w,h))
+            # Remove disconnected bright edges of the gift to the left of the digits.
+            ink=sorted({i%w for i in bits})
+            if not ink or ink[-1]<w-9:return None
+            for a,b in reversed(list(zip(ink,ink[1:]))):
+                if b-a>5:
+                    bits={i for i in bits if i%w>=b}
+                    break
+            if len(bits)<6:return None
+            keys.append((k,w,h,frozenset(bits)))
+    return tuple(keys) or None
+def quote_line(q):
+    n=sum(a*b for a,b in zip(q,rates['buy']))
+    return side+' • '+money(n)+' • '+str(sum(q))+' шт.\n'+' / '.join(map(str,q))+' • сверь'
+
+def read_slots():
+    if side!='Свои':return grid_slots()
+    keys=[]
+    for slot in slots:
+        if slot['screen']!=[root.winfo_screenwidth(),root.winfo_screenheight()]:raise ValueError()
+        icon,qty=slot['boxes']
+        k=identify(sample_icon(pixels(icon),*icon[2:]))
+        if k is None:return None
+        bw=mask(pixels(qty))
+        if len(bw)<5:return None
+        keys.append((k,qty[2],qty[3],frozenset(bw)))
+    return tuple(keys)
+def parse_quantity(text):
+    m=re.fullmatch(r'[xXхХ×]?([1-9][0-9]{0,5})[xXхХ×]?',text)
+    if not m:raise ValueError()
+    return int(m[1])
+def scan_worker():
+    while True:
+        token,keys=scan_jobs.get()
+        q=[0]*5
+        try:
+            for k,w,h,bits in keys:
+                if token!=scan_token:break
+                raw=b''.join(b'\xff'*4 if i in bits else b'\0'*4 for i in range(w*h))
+                q[k]+=parse_quantity(read_name(png(raw,w,h,4)))
+            if token==scan_token:scan_answers.put((token,q))
+        except Exception:scan_answers.put((token,None))
+def invalidate():
+    global scan_token,scan_key,scan_result,last_copy
+    scan_token+=1
+    scan_key=scan_result=None
+    if last_copy is not None:
+        try:
+            if root.clipboard_get()==last_copy:root.clipboard_clear()
+        except tk.TclError:pass
+        last_copy=None
+def stop_scan():
+    global scanning
+    if scanning:
+        scanning=False
+        invalidate()
+        scan_button.config(text='Считать')
+        assist.set('Подсказка выключена')
+def toggle_scan():
+    global scanning
+    if scanning:return stop_scan()
+    if side=='Свои' and not slots:return scanner_settings()
+    if not bound:return assist.set('Сначала F6 в игре')
+    if mode!='buy':return assist.set('Выбери «Скупка»')
+    pause_for_trade()
+    cancel_pending()
+    scanning=True
+    scan_button.config(text='Стоп')
+    assist.set(side+' • вернись в обмен')
+    poll_scan()
+def poll_scan():
+    global scan_key,scan_result,scan_time,last_copy
+    if not scanning:return
+    try:
+        if not bound or foreground()!=bound:
+            if scan_key and not scan_result:invalidate()
+            if scan_result:assist.set('Снимок • '+money(sum(a*b for a,b in zip(scan_result,rates['buy'])))+' • сверь')
+            return
+        keys=read_slots()
+        if foreground()!=bound:return
+        if keys==scan_key and scan_result:
+            assist.set(quote_line(scan_result))
+        if keys!=scan_key:
+            changed=scan_key is not None
+            invalidate()
+            scan_key=keys
+            scan_time=time.monotonic()
+            if changed:
+                alert('Состав изменён')
+                assist.set('Проверь подарки • пересчёт')
+            else:assist.set('Проверяю стопки…')
+            return
+        if not keys:return assist.set(side+' • не вижу все стопки')
+        if time.monotonic()-scan_time>.5:
+            scan_time=float('inf')
+            scan_jobs.put((scan_token,keys))
+            assist.set(side+' • читаю количество…')
+        while not scan_answers.empty():
+            token,q=scan_answers.get()
+            if token!=scan_token:continue
+            scan_result=q
+            if not q:
+                assist.set('Не прочитано • введи вручную')
+                continue
+            n=sum(a*b for a,b in zip(q,rates['buy']))
+            assist.set(quote_line(q))
+            if copy_quote.get() and foreground()==bound:
+                last_copy=str(n)
+                root.clipboard_clear()
+                root.clipboard_append(last_copy)
+    except Exception:
+        invalidate()
+        assist.set('Проверь разрешение и образцы')
+    finally:
+        if scanning:root.after(250,poll_scan)
+def use_quote():
+    if not scan_result:return assist.set('Нет готовой подсказки')
+    global last_copy
+    q=scan_result
+    last_copy=None
+    stop_scan()
+    for v,n in zip(counts,q):v.set(str(n))
+    assist.set('Сверь состав перед обменом')
+row=tk.Frame(deal)
+row.grid(row=1,column=0,columnspan=2,sticky='ew',pady=2)
+for i,(label,fn) in enumerate([('Считать',toggle_scan),('В расчёт',use_quote),(side,choose_side),('⚙',scanner_settings)]):
+    row.columnconfigure(i,weight=1)
+    b=tk.Button(row,text=label,command=fn,pady=4,bg='#293747')
+    b.grid(row=0,column=i,sticky='ew',padx=1)
+    if i==0:scan_button=b
+    if i==2:side_button=b
+tk.Label(deal,textvariable=assist,fg=blue,wraplength=285).grid(row=2,column=0,columnspan=2)
+threading.Thread(target=scan_worker,daemon=True).start()
+
 threading.Thread(target=recognize,daemon=True).start()
 deliver_names()
 root.after(5000,daily_check)
@@ -1420,4 +1929,5 @@ if sys.platform=='win32':
     root.protocol('WM_DELETE_WINDOW',lambda:(cancel_squad(),stop(''),root.destroy()))
     tick()
     monitor()
+    check_game()
 root.mainloop()
