@@ -1,0 +1,6 @@
+env/
+*.json
+*.paused
+*.previous.py
+__pycache__/
+*.zip
