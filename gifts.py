@@ -434,7 +434,7 @@ if sys.platform=='win32':
     root.protocol('WM_DELETE_WINDOW',lambda:(stop(''),root.destroy()))
 from tkinter import filedialog,messagebox
 import tempfile,zipfile
-VERSION='2.1.0'
+VERSION='2.2.0'
 script=Path(__file__).resolve()
 backup=script.with_name('gifts.previous.py')
 def checked(data):
@@ -1727,16 +1727,103 @@ def calibrate(k):
     canvas.bind('<ButtonRelease-1>',finish)
     top.bind('<Escape>',lambda e:(top.destroy(),assist.set('Настройка отменена')))
     top.focus_force()
-# Fixed UI scale only. Offsets are relative to the centre of the game.
-side=prefs.get('side','Низ' if not slots else 'Свои')
+# All frames stay local. Match visible item tiles by their bottom edge,
+# footprint, colour and right-aligned stack label.
+FULL='Весь экран'
+side=prefs.get('scan_area',FULL)
+screen_quotes={}
+def full_slots():
+    sw,sh=root.winfo_screenwidth(),root.winfo_screenheight()
+    raw=pixels((0,0,sw,sh))
+    return find_gifts(raw,sw,sh)
+
+def find_gifts(raw,sw,sh):
+    channel=raw[1::4]
+    candidates={}
+    # 74×76 cells at the game's default UI scale. The light bar has
+    # approximately four pixels of inset on both sides of an item.
+    for line in re.finditer(rb'[\x66-\xff]{61,}',channel):
+        length=line.end()-line.start()
+        if 61<=length<=70:cols=1
+        elif 134<=length<=144:cols=2
+        else:continue
+        bottom,x=divmod(line.start(),sw)
+        if bottom<74 or x+length>sw:continue
+        bar=channel[line.start()+6:line.end()-6]
+        if max(bar)-min(bar)>20:continue
+        x=x+(length-74*cols)//2
+        for rows in range(1,cols+1):
+            candidates[x,bottom+1-76*rows,cols,rows]=1
+    # Additional anchors for familiar screens when bars are dim.
+    for x,y,n in ((-637,-349,3),(-637,58,3),(67,-320,8)):
+        for j in range(n):
+            for i in range(8):
+                for cols,rows in ((1,1),(2,1),(2,2)):
+                    if i+cols<=8 and j+rows<=n:
+                        candidates[sw//2+x+74*i,sh//2+y+76*j,cols,rows]=2
+    def dark_vertical(x,y,h):
+        return any(sum(v<16 for v in channel[(y+4)*sw+x+d:(y+h-3)*sw+x+d:sw])>.72*(h-7) for d in (0,-1,1) if 0<=x+d<sw)
+    def dark_horizontal(x,y,w):
+        return any(sum(v<16 for v in channel[(y+d)*sw+x+4:(y+d)*sw+x+w-3])>.72*(w-7) for d in (0,-1,1) if 0<=y+d<sh)
+    found=[]
+    for (x,y,cols,rows),source in sorted(candidates.items(),key=lambda a:(a[1],-a[0][2]*a[0][3])):
+        w,h=74*cols,76*rows
+        if x<0 or y<0 or x+w>sw or y+h>sh:continue
+        if any(x<r-4 and x+w>l+4 and y<b-4 and y+h>t+4 for l,t,r,b,*_ in found):continue
+        # Quick dismissal of empty cells and unrelated UI.
+        right=x+w-2
+        if not any(max(channel[j*sw+right-12:j*sw+right])>=165 for j in range(y+5,y+17)):continue
+        if source==2 and not (dark_vertical(x,y,h) and dark_horizontal(x,y+h,w)):continue
+        if cols==2 and dark_vertical(x+74,y,h):continue
+        if rows==2 and dark_horizontal(x,y+76,w):continue
+        k=grid_item(raw,sw,x,y,cols,rows)
+        if k is None:continue
+        label=b''.join(raw[4*(j*sw+right-52):4*(j*sw+right)] for j in range(y+3,y+19))
+        bits=mask(label)
+        ink=sorted({i%52 for i in bits})
+        if not ink or ink[-1]<43:continue
+        for a,b in reversed(list(zip(ink,ink[1:]))):
+            if b-a>5:
+                bits={i for i in bits if i%52>=b}
+                break
+        if len(bits)<6:continue
+        found.append((x,y,x+w,y+h,k,frozenset(bits)))
+    keys=[]
+    for x,y,r,b,k,bits in sorted(found,key=lambda item:(item[1],item[0])):
+        region='Справа' if (x+r)//2>=sw//2 else 'Слева вверху' if y<sh//2 else 'Слева внизу'
+        keys.append((k,52,16,bits,region,x,y))
+    return tuple(keys) or None
+
+def screen_text(groups):
+    return '\n'.join(label+' • '+money(sum(a*b for a,b in zip(q,rates['buy'])))+' • '+str(sum(q))+' шт.' if q else label+' • проверь количество' for label,q in groups.items())
+
+def pick_group():
+    snapshot=screen_quotes.copy()
+    token=scan_token
+    w=popup('Выбери видимые подарки')
+    tk.Label(w,text='Огромные / Большие / Обычные / Маленькие / Скромные',fg=blue,wraplength=310).pack()
+    def take(q):
+        global last_copy
+        w.destroy()
+        if token!=scan_token or not scanning:return assist.set('Снимок устарел • повтори')
+        last_copy=None
+        stop_scan()
+        for v,n in zip(counts,q):v.set(str(n))
+        if copy_quote.get():output()
+        assist.set('Сверь состав перед обменом')
+    for label,q in snapshot.items():
+        if q:action(w,screen_text({label:q})+'\n'+' / '.join(map(str,q)),lambda values=q:take(values))
+        else:tk.Label(w,text=label+' • не прочитано',fg='#ffce72').pack()
+    action(w,'Отмена',w.destroy)
+
 def choose_side():
     global side
     stop_scan()
-    side={'Низ':'Верх','Верх':'Свои','Свои':'Низ'}[side]
-    prefs['side']=side
+    side={FULL:'Низ','Низ':'Верх','Верх':'Свои','Свои':FULL}[side]
+    prefs['scan_area']=side
     save_view()
     side_button.config(text=side)
-    assist.set({'Верх':'Верхние 3 ряда • проверь сторону','Низ':'Нижние 3 ряда • проверь сторону','Свои':'Ручные образцы'}[side])
+    assist.set({FULL:'Все видимые стопки • по областям','Верх':'Верхние 3 ряда • проверь сторону','Низ':'Нижние 3 ряда • проверь сторону','Свои':'Ручные образцы'}[side])
 def grid_item(raw,stride,left,top,cols,rows):
     # Sample the lower area to exclude white labels, stack counts and clock.
     colors=[]
@@ -1802,6 +1889,7 @@ def quote_line(q):
     return side+' • '+money(n)+' • '+str(sum(q))+' шт.\n'+' / '.join(map(str,q))+' • сверь'
 
 def read_slots():
+    if side==FULL:return full_slots()
     if side!='Свои':return grid_slots()
     keys=[]
     for slot in slots:
@@ -1822,16 +1910,27 @@ def scan_worker():
         token,keys=scan_jobs.get()
         q=[0]*5
         try:
-            for k,w,h,bits in keys:
+            groups={}
+            for k,w,h,bits,*location in keys:
                 if token!=scan_token:break
                 raw=b''.join(b'\xff'*4 if i in bits else b'\0'*4 for i in range(w*h))
-                q[k]+=parse_quantity(read_name(png(raw,w,h,4)))
+                try:count=parse_quantity(read_name(png(raw,w,h,4)))
+                except Exception:
+                    if not location:raise
+                    groups[location[0]]=None
+                    continue
+                if location:
+                    values=groups.setdefault(location[0],[0]*5)
+                    if values is not None:values[k]+=count
+                else:q[k]+=count
+            if groups:q=groups
             if token==scan_token:scan_answers.put((token,q))
         except Exception:scan_answers.put((token,None))
 def invalidate():
     global scan_token,scan_key,scan_result,last_copy
     scan_token+=1
     scan_key=scan_result=None
+    screen_quotes.clear()
     if last_copy is not None:
         try:
             if root.clipboard_get()==last_copy:root.clipboard_clear()
@@ -1854,13 +1953,16 @@ def toggle_scan():
     cancel_pending()
     scanning=True
     scan_button.config(text='Стоп')
-    assist.set(side+' • вернись в обмен')
+    assist.set(side+' • вернись в игру')
     poll_scan()
 def poll_scan():
     global scan_key,scan_result,scan_time,last_copy
     if not scanning:return
     try:
         if not bound or foreground()!=bound:
+            if screen_quotes:
+                assist.set(screen_text(screen_quotes))
+                return
             if scan_key and not scan_result:invalidate()
             if scan_result:assist.set('Снимок • '+money(sum(a*b for a,b in zip(scan_result,rates['buy'])))+' • сверь')
             return
@@ -1878,14 +1980,24 @@ def poll_scan():
                 assist.set('Проверь подарки • пересчёт')
             else:assist.set('Проверяю стопки…')
             return
-        if not keys:return assist.set(side+' • не вижу все стопки')
+        if not keys:return assist.set('Нет видимых стопок' if side==FULL else side+' • не вижу все стопки')
         if time.monotonic()-scan_time>.5:
             scan_time=float('inf')
             scan_jobs.put((scan_token,keys))
-            assist.set(side+' • читаю количество…')
+            assist.set(side+' • читаю стопки ('+str(len(keys))+')')
         while not scan_answers.empty():
             token,q=scan_answers.get()
             if token!=scan_token:continue
+            if isinstance(q,dict):
+                screen_quotes.update(q)
+                assist.set(screen_text(q))
+                if len(q)==1 and copy_quote.get() and foreground()==bound:
+                    values=next(iter(q.values()))
+                    if values:
+                        last_copy=str(sum(a*b for a,b in zip(values,rates['buy'])))
+                        root.clipboard_clear()
+                        root.clipboard_append(last_copy)
+                continue
             scan_result=q
             if not q:
                 assist.set('Не прочитано • введи вручную')
@@ -1902,6 +2014,7 @@ def poll_scan():
     finally:
         if scanning:root.after(250,poll_scan)
 def use_quote():
+    if screen_quotes:return pick_group()
     if not scan_result:return assist.set('Нет готовой подсказки')
     global last_copy
     q=scan_result
@@ -1913,7 +2026,7 @@ row=tk.Frame(deal)
 row.grid(row=1,column=0,columnspan=2,sticky='ew',pady=2)
 for i,(label,fn) in enumerate([('Считать',toggle_scan),('В расчёт',use_quote),(side,choose_side),('⚙',scanner_settings)]):
     row.columnconfigure(i,weight=1)
-    b=tk.Button(row,text=label,command=fn,pady=4,bg='#293747')
+    b=tk.Button(row,text=label,command=fn,pady=4,padx=3,bg='#293747')
     b.grid(row=0,column=i,sticky='ew',padx=1)
     if i==0:scan_button=b
     if i==2:side_button=b
