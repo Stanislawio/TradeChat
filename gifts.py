@@ -2214,10 +2214,11 @@ def count_mask(raw,w,h,aligned=True):
 # Small inventory counters. Each row is a bit mask, high bit on the left.
 _COUNT_FONT={
     '1':(5,(7,15,27,3,3,3,3,3,3)),
-    '2':(8,(126,194,194,2,6,60,240,192,255)),
-    '3':(8,(126,99,71,14,6,3,195,99,62)),
-    '6':(8,(8,126,227,195,254,231,195,195,99,62)),
+    '2':(8,(126,194,194,2,30,124,192,192,255)),
+    '3':(8,(126,99,67,30,30,3,195,67,126)),
+    '6':(8,(8,126,99,66,252,254,195,195,67,126)),
     'X':(6,(19,27,15,6,15,25,49)),
+    '×':(6,(19,27,30,12,14,26,51)),
     'x':(6,(16,26,30,12,30,50,33)),
 }
 
@@ -2248,22 +2249,26 @@ def local_quantity(bits,w):
                    for y,row in enumerate(rows))
     ends=set()
     for start in range(max(1,width-7),width-4):
-        if min(error(start,c) for c in 'xX')<=7:ends.add(start)
+        if min(error(start,c) for c in 'xX×')<=7:ends.add(start)
     if not ends:return None,bits
-    results=set()
-    def visit(pos,value):
+    results={}
+    def visit(pos,value,score):
         if value and any(abs(pos-end)<=1 for end in ends):
-            results.add(value)
+            results[value]=min(score,results.get(value,score))
             return
         if len(value)>=6 or pos+5>max(ends)+1:return
         for char in '1236':
             size=_COUNT_FONT[char][0]
             for start in range(pos,min(pos+4,width-size+1)):
                 if ink>>pos & ((1<<(start-pos))-1):break
-                if error(start,char)<=(5 if char=='1' else 10):
-                    visit(start+size,value+char)
-    visit(0,'')
-    if len(results)==1:return int(results.pop()),bits
+                mismatch=error(start,char)
+                if mismatch<=(5 if char=='1' else 10):
+                    visit(start+size,value+char,score+mismatch)
+    visit(0,'',0)
+    # A close alternative must not veto an exact match. Reject near ties.
+    ranked=sorted((score,value) for value,score in results.items())
+    if ranked and (len(ranked)==1 or ranked[1][0]-ranked[0][0]>=4):
+        return int(ranked[0][1]),bits
     if len(ends)==1 and width-6 in ends:
         cut=min(i%w for i in bits)+width-6
         return None,frozenset(i for i in bits if i%w<cut)
@@ -2493,7 +2498,7 @@ def scan_worker():
                     if token!=scan_token:break
                     detail=''
                     if location:
-                        scan_log('Цифры v2 • маска %s: %s'%(k,'.'.join(format(row,'x') for row in counter_rows(bits,w))))
+                        scan_log('Цифры v3 • маска %s: %s'%(k,'.'.join(format(row,'x') for row in counter_rows(bits,w))))
                     if sample and location:
                         if clean!=bits:sample=list(quantity_images(bits,w,h))[-1]
                         path=file.with_name('count_error_%d.png'%k)
@@ -2702,7 +2707,7 @@ def poll_scan():
         if time.monotonic()-scan_time>.5:
             scan_time=float('inf')
             scan_jobs.put((scan_token,keys))
-            scan_log('Цифры v2 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
+            scan_log('Цифры v3 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
             assist.set(side+' • читаю стопки ('+str(len(keys))+')')
         while not scan_answers.empty():
             token,q=scan_answers.get()
