@@ -2492,6 +2492,21 @@ def toggle_scan():
     pause_for_trade()
     cancel_pending()
     start_reader(bound,False)
+def same_stacks(a,b):
+    # The game background shimmers under the inventory cells, so the white count label of a
+    # stack differs by a few pixels from frame to frame. Treat that as the same stack; a real
+    # change of the count (23 -> 22) changes far more pixels and still counts as a change.
+    if a is None or b is None:return a is b
+    if len(a)!=len(b):return False
+    for x,y in zip(a,b):
+        if len(x)!=len(y):return False
+        for i,(u,v) in enumerate(zip(x,y)):
+            if isinstance(u,frozenset):
+                if not alike(u,v,.94):return False
+            elif i>=5 and type(u)==int and type(v)==int:
+                if abs(u-v)>3:return False  # position on screen
+            elif u!=v:return False  # kind of gift, label size, screen area
+    return True
 def poll_scan():
     global scan_key,scan_result,scan_time,last_copy,reader_timer
     if not scanning:return
@@ -2510,6 +2525,7 @@ def poll_scan():
             return
         keys=read_slots()
         if foreground()!=reader_target:return
+        if same_stacks(keys,scan_key):keys=scan_key
         if keys==scan_key and scan_result:
             assist.set(quote_line(scan_result))
         if keys!=scan_key:
