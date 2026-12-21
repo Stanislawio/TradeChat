@@ -17,21 +17,37 @@ out=here/'shots'
 out.mkdir(exist_ok=True)
 src=(work/'gifts.py').read_text(encoding='utf-8')
 tail='''
-def _tour(keys,i=0):
+def _grab(widget,name):
     from PIL import ImageGrab
+    widget.update()
+    x,y=widget.winfo_rootx(),widget.winfo_rooty()
+    pad=(14,12) if widget is root else (16,14)
+    ImageGrab.grab(bbox=(x-pad[0],y-pad[1],x+widget.winfo_width()+pad[0],y+widget.winfo_height()+pad[1]),
+                   xdisplay=os.environ.get('DISPLAY')).save(OUT+'/'+name+'.png')
+def _tour(steps,i=0,last=None):
     try:
-        if i:
-            root.update()
-            x,y=root.winfo_rootx(),root.winfo_rooty()
-            ImageGrab.grab(bbox=(x-14,y-12,x+root.winfo_width()+14,y+root.winfo_height()+12),
-                           xdisplay=os.environ.get('DISPLAY')).save(OUT+'/%d_%s.png'%(i,keys[i-1]))
-        if i<len(keys):
-            page(keys[i])
-            root.after(700,lambda:_tour(keys,i+1))
-        else:root.destroy()
+        if last:_grab(*last)
+        if last and last[1].endswith('welcome'):welcome_window.destroy()
+        if i==len(steps):return root.destroy()
+        name=steps[i]
+        n='%02d_'%(i+1)
+        target=(root,n+name)
+        if name in pages:page(name)
+        elif name=='welcome':
+            if not (globals().get('welcome_window') and welcome_window.winfo_exists()):return _tour(steps,i+1)
+            target=(welcome_window,n+name)
+        elif name=='telegram':
+            if 'welcome_window' in globals() and welcome_window:welcome_window.destroy()
+            telegram();target=(tg_window,n+name)
+        elif name=='hud':
+            tg_window.destroy();page('Обмен')
+            for v,c in zip(counts,['2','0','7','0','5']):v.set(c)
+            mini()
+        elif name=='hud_alert':alert('Заявка в твой отряд')
+        root.after(800,lambda:_tour(steps,i+1,target))
     except Exception:
         import traceback;traceback.print_exc();root.destroy()
-root.after(1200,lambda:_tour(list(pages)))
+root.after(1500,lambda:_tour(['welcome']+list(pages)+['telegram','hud','hud_alert']))
 '''
 src=src.replace('\nroot.mainloop()',tail+'\nroot.mainloop()')
 os.chdir(work)
