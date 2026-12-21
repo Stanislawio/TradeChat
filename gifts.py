@@ -89,10 +89,10 @@ if ctk:
             options=dict(progress_color=T['signal'],button_color=T['text'],button_hover_color='#FFFFFF',
                          fg_color=T['hover'],text_color=T['text'],font=(FONT,12),switch_width=36,switch_height=18,
                          onvalue=True,offvalue=False)
-            options.update({k:v for k,v in kw.items() if k not in _tk_only})
+            options.update({k:v for k,v in kw.items() if k not in _tk_only and k!='bg'})
             super().__init__(master,**options)
         def config(self,**kw):
-            self.configure(**{k:v for k,v in kw.items() if k not in _tk_only})
+            self.configure(**{k:v for k,v in kw.items() if k not in _tk_only and k!='bg'})
 else:
     # Updates replace only gifts.py, so install customtkinter here for the next start as well.
     if sys.platform=='win32' and Path(sys.executable).parent.parent.name=='env':
@@ -103,6 +103,7 @@ else:
         kw.setdefault('fg',T['on_color'] if _light(kw['bg']) else T['text'])
         return tk.Button(master,**kw)
     def Check(master=None,**kw):
+        if 'bg' in kw:kw.setdefault('activebackground',kw['bg'])
         return tk.Checkbutton(master,**kw)
 file=Path(__file__).with_name('presets.json')
 def read(path):
@@ -293,7 +294,7 @@ def show_chat():
         stop('Остановлено • '+"F7"+' для запуска')
         panel.grid_remove()
     else:panel.grid(row=11,column=0,columnspan=3,sticky='ew')
-put(Btn(text='Авточат и разворот  ▾',command=show_chat,bg=T['btn']),10,0,3)
+put(Btn(text='Авточат и разворот  ›',command=lambda:page('Чат'),bg=T['btn']),10,0,3)
 settings=file.with_name('chat.json')
 opts=read(settings)
 msg=tk.StringVar(value=opts.get('text',''))
@@ -723,7 +724,9 @@ def alert(text):
     expiry=root.after(15000,banner.grid_remove)
     banner.config(text=time.strftime('%H:%M:%S  ')+text+'  ×',font=(FONT,10,'bold'))
     if 'bubble' in globals() and bubble.winfo_manager():
-        bubble.config(text='● Отряд',bg=T['alert'])
+        global bubble_alert
+        bubble_alert=True
+        bubble.config(text='●  '+text,bg=T['alert'],fg=T['on_alert'],font=(FONT,12,'bold'))
     else:
         banner.grid()
         banner.lift()
@@ -1038,21 +1041,50 @@ def toggle_squad():
     if squad.winfo_manager():squad.grid_remove()
     else:squad.grid(row=15,column=0,columnspan=3,sticky='ew')
 squad_button=put(Btn(text='Отряд  ▾',command=toggle_squad,bg=T['btn']),14,0,3)
+def section(parent,text):
+    # Small caps caption above a group, as in the design.
+    return tk.Label(parent,text=text,fg=T['text3'],bg=parent.cget('bg'),font=(FONT,8,'bold'),anchor='w')
+def card(parent,color=None,line=None):
+    return tk.Frame(parent,bg=color or T['card'],highlightthickness=1,highlightbackground=line or T['line'],
+                    highlightcolor=line or T['line'],padx=12,pady=10)
+ALERT_BG,ALERT_LINE,ALERT_SOFT,ALERT_TEXT='#17120A','#5C4217','#C99A4F','#FFE0AD'
 squad=tk.Frame(root)
-tk.Label(squad,textvariable=scan_status,fg=blue,wraplength=265).grid(row=7,column=0,columnspan=2)
-Check(squad,text='Уведомления',variable=watch,command=configure_squad,selectcolor=T['field']).grid(row=0,column=0)
-Btn(squad,text='Проверить звук',command=lambda:alert('Проверка звука'),bg=T['btn']).grid(row=0,column=1)
+squad.columnconfigure(0,weight=1)
+event_card=card(squad,ALERT_BG,ALERT_LINE)
+event_card.grid(row=0,column=0,sticky='ew')
+event_card.columnconfigure(0,weight=1)
+tk.Label(event_card,text='ПОСЛЕДНЕЕ СОБЫТИЕ',fg=ALERT_SOFT,bg=ALERT_BG,font=(FONT,8,'bold'),anchor='w').grid(row=0,column=0,sticky='w')
+last_name=tk.StringVar(value='Заявок пока не было')
+tk.Label(event_card,textvariable=last_name,fg=ALERT_TEXT,bg=ALERT_BG,font=(FONT,12,'bold'),justify='left',anchor='w',
+         wraplength=290).grid(row=1,column=0,sticky='w',pady=(4,0))
+status_box=tk.Frame(squad)
+status_box.grid(row=1,column=0,sticky='ew',pady=(8,0))
+tk.Label(status_box,textvariable=scan_status,fg=T['text2'],font=(FONT,9),anchor='w',justify='left',wraplength=300).pack(fill='x')
+tk.Label(status_box,textvariable=hint,fg=mint,font=(FONT,9),anchor='w',justify='left',wraplength=300).pack(fill='x')
+section(squad,'ОТСЛЕЖИВАТЬ').grid(row=2,column=0,sticky='w',pady=(12,4))
+watch_card=card(squad)
+watch_card.grid(row=3,column=0,sticky='ew')
+watch_card.columnconfigure(0,weight=1)
+Check(watch_card,text='Уведомления',variable=watch,command=configure_squad,bg=T['card']).grid(row=0,column=0,sticky='w')
+Btn(watch_card,text='Проверить звук',command=lambda:alert('Проверка звука')).grid(row=0,column=1,sticky='e')
 training={}
 for j,k in enumerate(kinds[:2]):
-    squad.columnconfigure(j,weight=1)
-    tk.Label(squad,text=['Заявки','Приглашения'][j],fg=blue).grid(row=1,column=j)
-    for i,(label,kind) in enumerate([('Для звука',k),('Для приёма','request_confirm' if j==0 else 'confirm')]):
-        training[kind]=Btn(squad,text=('✓ ' if kind in refs else '')+label,command=lambda k=kind:learn(k),bg=T['btn'])
-        training[kind].grid(row=i+2,column=j,sticky='ew',padx=1,pady=1)
-    Check(squad,text='Автоприём',variable=allow(k),command=lambda k=k:configure_accept(k),selectcolor=T['field']).grid(row=4,column=j)
-training['cross']=Btn(squad,text=('✓ ' if 'cross' in refs else '')+'Межфракционный • для звука',bg='#1E1830',command=lambda:learn('cross'))
-training['cross'].grid(row=6,column=0,columnspan=2,sticky='ew')
-tk.Label(squad,textvariable=hint,wraplength=260,fg=mint).grid(row=5,column=0,columnspan=2)
+    box=card(squad)
+    box.grid(row=4+j,column=0,sticky='ew',pady=(6,0))
+    box.columnconfigure((0,1),weight=1,uniform='squad')
+    tk.Label(box,text=['Заявки в мой отряд','Приглашения в отряд'][j],bg=T['card'],font=(FONT,11,'bold'),
+             anchor='w').grid(row=0,column=0,sticky='w')
+    Check(box,text='Автоприём',variable=allow(k),command=lambda k=k:configure_accept(k),bg=T['card']).grid(row=0,column=1,sticky='e')
+    for i,(label,kind) in enumerate([('Образец звука',k),('Образец окна','request_confirm' if j==0 else 'confirm')]):
+        training[kind]=Btn(box,text=('✓ ' if kind in refs else '')+label,command=lambda k=kind:learn(k))
+        training[kind].grid(row=1,column=i,sticky='ew',padx=(0,3) if i==0 else (3,0),pady=(8,0))
+training['cross']=Btn(squad,text=('✓ ' if 'cross' in refs else '')+'Межфракционный отряд • образец звука',bg='#1E1830',
+                      fg='#CDB6FF',command=lambda:learn('cross'))
+training['cross'].grid(row=6,column=0,sticky='ew',pady=(6,0))
+section(squad,'ЖУРНАЛ').grid(row=7,column=0,sticky='w',pady=(12,4))
+journal=tk.StringVar(value='Событий пока нет')
+journal_lines=[]
+tk.Label(squad,textvariable=journal,fg=T['text2'],font=(MONO,9),justify='left',anchor='w').grid(row=8,column=0,sticky='w')
 
 import queue,threading,secrets,urllib.error
 tg_file=Path(os.environ.get('LOCALAPPDATA',str(file.parent)))/'TradeChat'/'telegram.dat'
@@ -1172,6 +1204,10 @@ def tg_poll():
 
 eventfile=file.with_name('events.log')
 def log_event(text):
+    if threading.current_thread() is threading.main_thread():
+        journal_lines.insert(0,time.strftime('%H:%M  ')+text)
+        del journal_lines[6:]
+        journal.set('\n'.join(journal_lines))
     try:
         if eventfile.exists() and eventfile.stat().st_size>100000:
             eventfile.replace(eventfile.with_suffix('.old'))
@@ -1195,19 +1231,28 @@ def telegram():
     w=tg_window=tk.Toplevel(root)
     w.title('TradeChat • Telegram')
     w.attributes('-topmost',True)
-    w.configure(bg=bg,padx=12,pady=10)
+    w.configure(bg=bg,padx=16,pady=14)
     def line(widget):
         widget.pack(fill='x',pady=4)
         return widget
-    line(Btn(w,text='Открыть журнал',command=lambda:os.startfile(str(eventfile)) if eventfile.exists() else tg_status.set('Журнал пуст'),bg=T['btn']))
+    tk.Label(w,text='Telegram',font=(FONT,16,'bold'),anchor='w').pack(fill='x')
+    tk.Label(w,text='Заявки в отряд и итоги дня — в личку твоему боту',fg=T['text2'],anchor='w').pack(fill='x',pady=(0,8))
     code='TC-'+secrets.token_hex(4).upper()
-    line(tk.Label(w,text='1. Создай отдельного бота через @BotFather → /newbot\n2. Вставь токен только в это поле',justify='left'))
-    entry=line(tk.Entry(w,show='*',bg=T['btn'],insertbackground='white'))
-    line(tk.Label(w,text='3. Отправь своему боту этот код в личку'))
+    def step(n,text):
+        box=card(w)
+        box.pack(fill='x',pady=4)
+        box.columnconfigure(1,weight=1)
+        tk.Label(box,text=str(n),bg=mint,fg=T['on_color'],font=(MONO,10,'bold'),width=2).grid(row=0,column=0,sticky='n',padx=(0,10))
+        tk.Label(box,text=text,bg=T['card'],justify='left',anchor='w',wraplength=280).grid(row=0,column=1,sticky='w')
+        return box
     def copy_code():
         root.clipboard_clear()
         root.clipboard_append(code)
-    line(Btn(w,text=code+'   •   Копировать',command=copy_code,bg=T['btn']))
+    step(1,'Создай отдельного бота: @BotFather → /newbot')
+    entry=tk.Entry(step(2,'Вставь токен бота — только в это поле'),show='*',bg=T['field'],insertbackground='white',
+                   highlightthickness=1,highlightbackground=T['btn_line'],highlightcolor=mint)
+    entry.grid(row=1,column=1,sticky='ew',pady=(8,0),ipady=4)
+    Btn(step(3,'Отправь своему боту этот код в личку'),text=code+'  •  Копировать',command=copy_code).grid(row=1,column=1,sticky='ew',pady=(8,0))
     def link():
         global tg_generation
         token=entry.get().strip()
@@ -1229,6 +1274,7 @@ def telegram():
         line(Check(w,text='Пересылать уведомления',variable=tg_on,command=save_tg,selectcolor=T['field']))
         line(Btn(w,text='Проверить доставку',command=lambda:tg_send('Проверка связи',True),bg=T['btn']))
         line(Btn(w,text='Удалить подключение',command=disconnect,bg=T['btn']))
+    line(Btn(w,text='Открыть журнал',command=lambda:os.startfile(str(eventfile)) if eventfile.exists() else tg_status.set('Журнал пуст'),bg=T['btn']))
     line(tk.Label(w,textvariable=tg_status,fg=blue))
 
 put(Btn(text='Telegram',command=telegram,bg=T['tg']),16)
@@ -1331,7 +1377,8 @@ scale.pack(fill='x')
 scale.set(prefs.get('opacity',100))
 opacity(scale.get())
 scale.bind('<ButtonRelease-1>',lambda e:save_view())
-pages={'Обмен':[0,1,2,3,4,5,6,7,8,9,19],'Склад':[17,16],'Чат':[11],'Отряд':[15,16],'Ещё':[12,13,16,18]}
+pages={'Обмен':[0,1,2,3,4,5,6,7,8,9,19],'Склад':[17,16],'Чат':[11],'Отряд':[15,16],'Ещё':[10,12,13,16,18]}
+NAV=['Обмен','Склад','Отряд','Ещё']
 navbuttons={}
 current='Обмен'
 def page(key):
@@ -1345,7 +1392,8 @@ def page(key):
         for w in widgets:
             if i in pages[key] and not (compact.get() and i==2):w.grid()
             else:w.grid_remove()
-    for k,b in navbuttons.items():b.config(bg=mint if k==key else T['btn'],fg=bg if k==key else T['text3'])
+    active='Ещё' if key=='Чат' else key
+    for k,b in navbuttons.items():b.config(bg=mint if k==active else T['btn'],fg=bg if k==active else T['text3'])
     small=compact.get() and key=='Обмен'
     for i in range(5):
         for w in groups[i+3]:
@@ -1355,8 +1403,8 @@ def page(key):
 
     fee_button.grid() if mode=='sell' else fee_button.grid_remove()
     root.geometry('')
-for i,key in enumerate(pages):
-    nav.columnconfigure(i,weight=1)
+for i,key in enumerate(NAV):
+    nav.columnconfigure(i,weight=1,uniform='nav')
     b=Btn(nav,text=key,command=lambda k=key:page(k),padx=4,pady=6)
     b.grid(row=0,column=i,sticky='ew',padx=1)
     navbuttons[key]=b
@@ -1364,19 +1412,27 @@ def mini():
     cancel_resume()
     stop_scan()
     if task is not None:stop('Остановлено • свёрнуто')
-    bubble.config(text='◆  TradeChat',bg=mint)
+    global bubble_alert
+    bubble_alert=False
+    bubble.config(text=bubble_text(),bg=T['card'],fg=mint,font=(MONO,14,'bold'))
     for w in root.grid_slaves():
         if w!=bubble:w.grid_remove()
     bubble.grid()
     root.overrideredirect(True)
     root.geometry('')
+def bubble_text():
+    return '◆  '+total.get()
 def restore():
+    global bubble_alert
+    bubble_alert=False
     bubble.grid_remove()
     root.overrideredirect(False)
     nav.grid()
     tools.grid()
     page(current)
-bubble=put(Btn(text='◆  TradeChat',bg=mint,fg=bg,command=restore),22,0,3)
+bubble_alert=False
+bubble=put(Btn(text='◆  TradeChat',bg=T['card'],fg=mint,font=(MONO,14,'bold'),command=restore),22,0,3)
+total.trace_add('write',lambda *_:bubble.config(text=bubble_text()) if bubble.winfo_manager() and not bubble_alert else None)
 bubble.grid_remove()
 def drag_start(e):
     bubble.offset=(e.x_root-root.winfo_x(),e.y_root-root.winfo_y())
@@ -1391,6 +1447,55 @@ live.grid(row=0,column=0,sticky='ew')
 Check(tools,text='Мини',variable=compact,command=lambda:page('Обмен'),selectcolor=T['field']).grid(row=0,column=1)
 Btn(tools,text='↘',command=mini,bg=T['btn'],pady=4).grid(row=0,column=2)
 page('Обмен')
+
+welcome_window=None
+def welcome():
+    # First start: what the app does, default prices, optional Telegram, hotkeys.
+    global welcome_window
+    w=welcome_window=tk.Toplevel(root)
+    w.title('TradeChat Pro')
+    w.attributes('-topmost',True)
+    w.configure(bg=bg,padx=22,pady=20)
+    w.resizable(False,False)
+    def done():
+        prefs['welcomed']=True
+        save_view()
+        w.destroy()
+        page('Обмен')
+    w.protocol('WM_DELETE_WINDOW',done)
+    tk.Label(w,text='TRADECHAT PRO',fg=mint,font=(MONO,9,'bold'),anchor='w').pack(fill='x')
+    tk.Label(w,text='Скупка подарков\nбез калькулятора',font=(FONT,20,'bold'),justify='left',anchor='w').pack(fill='x',pady=(6,4))
+    tk.Label(w,text='Видит стопки в обмене, считает сумму и следит за заявками в отряд.',fg=T['text2'],
+             justify='left',anchor='w',wraplength=320).pack(fill='x',pady=(0,12))
+    def step(n,title,text,color=None):
+        box=card(w,line=color)
+        box.pack(fill='x',pady=4)
+        box.columnconfigure(1,weight=1)
+        tk.Label(box,text=str(n),bg=color or T['hover'],fg=T['on_color'] if color else T['text2'],font=(MONO,10,'bold'),
+                 width=2).grid(row=0,column=0,rowspan=2,sticky='n',padx=(0,10))
+        tk.Label(box,text=title,bg=T['card'],font=(FONT,11,'bold'),anchor='w').grid(row=0,column=1,sticky='w')
+        tk.Label(box,text=text,bg=T['card'],fg=T['text2'],font=(FONT,9),anchor='w',justify='left',
+                 wraplength=250).grid(row=1,column=1,sticky='w')
+        return box
+    step(1,'Открой Stalcraft','Окно игры найдётся само. Если нет — нажми F6 в игре.',mint)
+    prices_text=' · '.join(money(n) for n in rates['buy'][:2])+' · остальные '+money(rates['buy'][2])
+    step(2,'Цены скупки',prices_text+'. Меняются на вкладке «Обмен».')
+    tg_step=step(3,'Заявки в Telegram','Необязательно, около минуты.')
+    Btn(tg_step,text='Подключить',command=telegram,bg=T['tg']).grid(row=0,column=2,rowspan=2,padx=(8,0))
+    keys=tk.Frame(w)
+    keys.pack(fill='x',pady=(10,0))
+    for i,(key,text) in enumerate([('F6','Привязать игру'),('F10','Пауза и стоп'),('Y','Принять в игре')]):
+        keys.columnconfigure(i,weight=1,uniform='keys')
+        box=card(keys)
+        box.grid(row=0,column=i,sticky='ew',padx=(0 if i==0 else 3,0 if i==2 else 3))
+        tk.Label(box,text=key,bg=T['hover'],font=(MONO,10,'bold'),padx=6).pack(anchor='w')
+        tk.Label(box,text=text,bg=T['card'],fg=T['text2'],font=(FONT,9)).pack(anchor='w',pady=(6,0))
+    Btn(w,text='Начать торговать  →',command=done,bg=mint,font=(FONT,13,'bold')).pack(fill='x',pady=(16,8))
+    tk.Label(w,text='Экран обрабатывается только на твоём ПК. TradeChat не нажимает «Подтвердить» и не платит за тебя.',
+             fg=T['text3'],font=(FONT,8),justify='left',anchor='w',wraplength=320).pack(fill='x')
+    w.update_idletasks()
+    w.geometry('+%d+%d'%(root.winfo_x()+root.winfo_width()+12,root.winfo_y()))
+if not prefs.get('welcomed'):root.after(400,welcome)
 
 import zlib
 def png(raw,w,h,zoom=3):
@@ -1446,8 +1551,6 @@ def photo_api(token,chat,text,data):
         if not json.load(response).get('ok'):raise ValueError()
 names_queue=queue.Queue()
 named=queue.Queue()
-last_name=tk.StringVar()
-tk.Label(squad,textvariable=last_name,fg=mint,wraplength=260).grid(row=8,column=0,columnspan=2)
 def recognize():
     while True:
         gen,label,crop,photo,send=names_queue.get()
