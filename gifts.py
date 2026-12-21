@@ -172,6 +172,17 @@ menu=tk.OptionMenu(panel,opener,'Enter','/','/ + Backspace')
 menu.config(bg='#293747',highlightthickness=0)
 menu['menu'].config(bg='#293747',fg='white')
 menu.grid(row=8,column=1)
+repeat_last=tk.BooleanVar(value=opts.get('repeat_last',False))
+def sync_repeat():
+    state='disabled' if repeat_last.get() else 'normal'
+    editor.config(state=state)
+    menu.config(state=state)
+    if repeat_last.get():
+        note.set('Проверь канал и последнее сообщение перед F7')
+    else:note.set('F7 — запуск • F10 — стоп')
+tk.Checkbutton(panel,text='Из истории: Enter → ↑ → Enter',variable=repeat_last,
+               command=sync_repeat,selectcolor='#22312e').grid(row=9,column=0,columnspan=2)
+sync_repeat()
 params={}
 for i,(key,title,default) in enumerate([('interval','КД локации, с',30),('turn','Сдвиг мыши для 180°',1200),('load','Загрузка, сек',10),('hold','Удержание F, мс',200)]):
     tk.Label(panel,text=title).grid(row=i+2,column=0,sticky='w')
@@ -190,7 +201,7 @@ def title(hwnd):
     win.GetWindowTextW(hwnd,buf,512)
     return buf.value.upper()
 def release(code):
-    win.keybd_event(code,win.MapVirtualKeyW(code,0),2,0)
+    win.keybd_event(code,win.MapVirtualKeyW(code,0),3 if code==38 else 2,0)
     held.discard(code)
 def stop(reason):
     global task
@@ -199,7 +210,7 @@ def stop(reason):
     note.set(reason)
 def press(code,ms):
     held.add(code)
-    win.keybd_event(code,win.MapVirtualKeyW(code,0),0,0)
+    win.keybd_event(code,win.MapVirtualKeyW(code,0),1 if code==38 else 0,0)
     yield ms
     release(code)
 def rotate(o):
@@ -217,19 +228,24 @@ def cycle(o):
     ready=[0.0,0.0]
     while True:
         note.set(f'Чат {location+1} • F10 — стоп')
-        yield from press(13 if o['opener']=='Enter' else 0xBF,50)
-        yield 300
-        if o['opener']=='/ + Backspace':
-            yield from press(8,50)
-            yield 80
-        root.clipboard_clear()
-        root.clipboard_append(o['text'])
-        yield 60
-        if root.clipboard_get()!=o['text']:raise ValueError('Буфер изменился')
-        held.add(17)
-        win.keybd_event(17,29,0,0)
-        yield from press(86,60)
-        release(17)
+        if o.get('repeat_last'):
+            yield from press(13,50)
+            yield 300
+            yield from press(38,70)
+        else:
+            yield from press(13 if o['opener']=='Enter' else 0xBF,50)
+            yield 300
+            if o['opener']=='/ + Backspace':
+                yield from press(8,50)
+                yield 80
+            root.clipboard_clear()
+            root.clipboard_append(o['text'])
+            yield 60
+            if root.clipboard_get()!=o['text']:raise ValueError('Буфер изменился')
+            held.add(17)
+            win.keybd_event(17,29,0,0)
+            yield from press(86,60)
+            release(17)
         yield 250
         yield from press(13,50)
         ready[location]=time.monotonic()+o['interval']
@@ -287,11 +303,11 @@ def begin():
         note.set('Нажми F6 в игре для привязки')
         return
     o={k:v.get() for k,v in params.items()}
-    o.update(text=editor.get('1.0','end-1c').strip(),chat=chat_on.get(),rotate=turn_on.get(),travel=travel.get(),opener=opener.get())
+    o.update(text=editor.get('1.0','end-1c').strip(),chat=chat_on.get(),rotate=turn_on.get(),travel=travel.get(),opener=opener.get(),repeat_last=repeat_last.get())
     if not (o['chat'] or o['rotate']):raise ValueError('Выбери авточат или разворот')
     if o['chat']:
         o['interval']=interval_seconds(o['interval'])
-        if not o['text'] or not o['text'].isprintable():raise ValueError('Введи одну строку')
+        if not o['repeat_last'] and (not o['text'] or not o['text'].isprintable()):raise ValueError('Введи одну строку')
     if o['rotate']:
         o['turn']=int(o['turn'])
         if not 1<=abs(o['turn'])<=50000:raise ValueError('Проверь сдвиг мыши')
@@ -344,7 +360,7 @@ if sys.platform=='win32':
     root.protocol('WM_DELETE_WINDOW',lambda:(stop(''),root.destroy()))
 from tkinter import filedialog,messagebox
 import tempfile,zipfile
-VERSION='1.6.2'
+VERSION='1.7.0'
 script=Path(__file__).resolve()
 backup=script.with_name('gifts.previous.py')
 def checked(data):
@@ -397,7 +413,7 @@ def update_app(rollback=False):
             text='Установить '+Path(name).name+'? Приложение выполнит код из архива. Продолжай только если доверяешь источнику.'
         if not messagebox.askyesno('Обновление',text+'\nПрограмма перезапустится. Количество подарков сбросится.',parent=root,default='no'):return
         config={k:v.get() for k,v in params.items()}
-        config.update(text=editor.get('1.0','end-1c'),chat=chat_on.get(),rotate=turn_on.get(),travel=travel.get(),opener=opener.get())
+        config.update(text=editor.get('1.0','end-1c'),chat=chat_on.get(),rotate=turn_on.get(),travel=travel.get(),opener=opener.get(),repeat_last=repeat_last.get())
         replace(settings,json.dumps(config).encode())
         if rollback: replace(pause_file,b'paused')
         install(data)
