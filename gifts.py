@@ -344,7 +344,7 @@ if sys.platform=='win32':
     root.protocol('WM_DELETE_WINDOW',lambda:(stop(''),root.destroy()))
 from tkinter import filedialog,messagebox
 import tempfile,zipfile
-VERSION='1.6.0'
+VERSION='1.6.1'
 script=Path(__file__).resolve()
 backup=script.with_name('gifts.previous.py')
 def checked(data):
@@ -496,7 +496,7 @@ def match(ref):
         limit=(1<<w)-1
         anchor=max(range(h),key=lambda i:target[i].bit_count())
         pattern=target[anchor]
-        threshold=pattern.bit_count()*.64
+        threshold=pattern.bit_count()*(.55 if toast else .64)
         for dy in range(2*pad,-1,-1):
             rowbits=rows[dy+anchor]
             if rowbits.bit_count()<threshold:continue
@@ -507,7 +507,7 @@ def match(ref):
                     line=(row>>offset)&limit
                     common+=(line&t).bit_count()
                     count+=line.bit_count()
-                if 2*common>=.85*(count+size):
+                if 2*common>=(.79 if toast and size>=100 and not (accept.get() or accept_req.get()) else .85)*(count+size):
                     if toast:return y-pad+dy+anchor
                     return True
         return False
@@ -525,8 +525,12 @@ kinds=('request','invite')
 labels={'request':'Заявка в твой отряд','invite':'Тебя приглашают в отряд'}
 
 def allow(k):return accept_req if k=='request' else accept
+expiry=None
 def alert(text):
-    banner.config(text=text+'  ×')
+    global expiry
+    if expiry:root.after_cancel(expiry)
+    expiry=root.after(15000,banner.grid_remove)
+    banner.config(text=time.strftime('%H:%M:%S  ')+text+'  ×',font=('Segoe UI',9,'bold'))
     banner.grid()
     banner.lift()
     if sys.platform=='win32':
@@ -611,6 +615,8 @@ def freeze():
         saved_refs={('request_'+k if request and k!='request' else k):v for k,v in staged.items()}
         replace(refsfile,json.dumps({**refs,**saved_refs}).encode())
         refs.update(saved_refs)
+        for key,button in training.items():
+            if key in refs:button.config(text='✓ '+button.cget('text').removeprefix('✓ '))
         top.destroy()
         if kind in kinds:
             recent[kind].clear()
@@ -642,6 +648,7 @@ def configure_squad():
         watch.set(False)
         hint.set('Сначала настрой текст заявки или приглашения')
     elif watch.get():
+        log_event('Включены • '+', '.join(labels[k] for k in kinds if k in refs))
         hint.set('Слежу: '+', '.join(labels[k] for k in kinds if k in refs) if bound else 'Перейди в игру и нажми F6')
     else:hint.set('Оповещения отключены')
     if not watch.get():
@@ -690,8 +697,11 @@ def fresh(kind,row):
         return False
     sig=signature(row)
     last=candidates.get(kind)
-    candidates[kind]=sig
-    if last is None or not same_event(last,sig):return False
+    candidates[kind]=row
+    if last is not None and abs(row-last)>3:return False
+    # The same phrase must be detected twice. Background changes between
+    # frames must not reset the detection before duplicate filtering.
+    if last is None:return False
     now=time.monotonic()
     records=recent[kind]
     records[:]=[(t,s) for t,s in records if now-t<600]
@@ -699,6 +709,9 @@ def fresh(kind,row):
         if same_event(s,sig):
             records[i]=(now,s)
             return False
+    if records and now-records[-1][0]<2 and alike(sig[0],records[-1][1][0],.75) and alike(sig[1],records[-1][1][1],.9):
+        return False
+    if foreground()!=bound:return False
     records.append((now,sig))
     del records[:-48]
     return True
@@ -732,12 +745,14 @@ def squad_step():
     for k in kinds:
         if k not in refs:continue
         if fresh(k,match(refs[k])):found.append(k)
-    if not found or foreground()!=bound:return
+    if not found:return
     pending_kind=found[0]
     hint.set(labels[pending_kind])
-    for kind in found:tg_send(labels[kind])
+    for kind in found:
+        log_event('Распознано • '+labels[kind])
+        tg_send(labels[kind])
     alert(labels[pending_kind])
-    if len(found)==1 and allow(pending_kind).get():
+    if len(found)==1 and allow(pending_kind).get() and foreground()==bound:
         if task is not None and note.get().startswith('Локация'):
             stop('Авточат остановлен • приглашение')
         if task is not None or any(win.GetAsyncKeyState(k)&32768 for k in (17,18,16,89,1)):
@@ -766,11 +781,12 @@ put(tk.Button(text='Отряд  ▾',command=toggle_squad,bg='#293747'),14,0,3)
 squad=tk.Frame(root)
 tk.Checkbutton(squad,text='Уведомления',variable=watch,command=configure_squad,selectcolor='#22312e').grid(row=0,column=0)
 tk.Button(squad,text='Проверить звук',command=lambda:alert('Проверка звука'),bg='#293747').grid(row=0,column=1)
+training={}
 for j,k in enumerate(kinds):
     squad.columnconfigure(j,weight=1)
     tk.Label(squad,text=['Заявки','Приглашения'][j],fg=blue).grid(row=1,column=j)
     for i,(label,kind) in enumerate([('Для звука',k),('Для приёма','request_confirm' if j==0 else 'confirm')]):
-        tk.Button(squad,text=label,command=lambda k=kind:learn(k),bg='#293747').grid(row=i+2,column=j,sticky='ew',padx=1,pady=1)
+        training[kind]=tk.Button(squad,text=('✓ ' if kind in refs else '')+label,command=lambda k=kind:learn(k),bg='#293747').grid(row=i+2,column=j,sticky='ew',padx=1,pady=1)
     tk.Checkbutton(squad,text='Автоприём',variable=allow(k),command=lambda k=k:configure_accept(k),selectcolor='#22312e').grid(row=4,column=j)
 tk.Label(squad,textvariable=hint,wraplength=260,fg=mint).grid(row=5,column=0,columnspan=2)
 
@@ -843,7 +859,22 @@ def tg_worker():
                 config['chat_id']=chat
                 text='TradeChat • Уведомления об отряде подключены'
             if gen!=tg_generation:continue
-            tg_api(token,'sendMessage',{'chat_id':config['chat_id'],'text':text})
+            for attempt in range(3):
+                if gen!=tg_generation:break
+                try:
+                    tg_api(token,'sendMessage',{'chat_id':config['chat_id'],'text':text})
+                    break
+                except (OSError,urllib.error.URLError) as err:
+                    if attempt==2 or action!='send':raise
+                    delay=2*(attempt+1)
+                    if isinstance(err,urllib.error.HTTPError):
+                        if err.code==429:
+                            delay=int(json.load(err).get('parameters',{}).get('retry_after',5))
+                            if not 1<=delay<=60:raise
+                        elif err.code<500:raise
+                    tg_results.put((gen,f'Сбой сети • повтор через {delay} с',None))
+                    time.sleep(delay)
+            if gen!=tg_generation:continue
             if action=='link':linked=config
             message='Отправлено в Telegram'
         except urllib.error.HTTPError as err:
@@ -857,7 +888,8 @@ def tg_poll():
     while not tg_results.empty():
         gen,message,linked=tg_results.get()
         if gen!=tg_generation:continue
-        tg_status.set(message)
+        log_event(message)
+        tg_status.set(time.strftime('%H:%M:%S ')+message)
         if linked:
             tg=linked
             tg_on.set(True)
@@ -865,10 +897,21 @@ def tg_poll():
             if tg_window and tg_window.winfo_exists():tg_window.destroy()
     root.after(200,tg_poll)
 
+eventfile=file.with_name('events.log')
+def log_event(text):
+    try:
+        if eventfile.exists() and eventfile.stat().st_size>100000:
+            eventfile.replace(eventfile.with_suffix('.old'))
+        with eventfile.open('a',encoding='utf8') as out:
+            out.write(time.strftime('%d.%m %H:%M:%S ')+text+'\n')
+    except OSError:pass
+
 def tg_send(text,test=False):
     if tg and (test or tg_on.get()):
+        tg_status.set('Отправляю…')
         tg_tasks.put((tg_generation,'send',tg.copy(),'TradeChat • '+text+' • '+time.strftime('%H:%M:%S')))
     elif test:tg_status.set('Сначала подключи бота')
+    else:log_event('Telegram отключён или не подключён')
 
 def telegram():
     global tg_window
@@ -883,6 +926,7 @@ def telegram():
     def line(widget):
         widget.pack(fill='x',pady=4)
         return widget
+    line(tk.Button(w,text='Открыть журнал',command=lambda:os.startfile(str(eventfile)) if eventfile.exists() else tg_status.set('Журнал пуст'),bg='#293747'))
     code='TC-'+secrets.token_hex(4).upper()
     line(tk.Label(w,text='1. Создай отдельного бота через @BotFather → /newbot\n2. Вставь токен только в это поле',justify='left'))
     entry=line(tk.Entry(w,show='*',bg='#293747',insertbackground='white'))

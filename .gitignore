@@ -5,3 +5,6 @@ env/
 __pycache__/
 *.zip
 *.dat
+
+*.log
+*.old
