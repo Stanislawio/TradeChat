@@ -2221,37 +2221,53 @@ _COUNT_FONT={
     'x':(6,(16,26,30,12,30,50,33)),
 }
 
-def local_quantity(bits,w):
-    # Match from the right: the multiplication sign often touches the last digit.
-    if not bits:return None,bits
+# Store the leftmost pixel in the low bit for sliding comparisons.
+_COUNTER_BITS={c:tuple(int(format(r,'0%db'%size)[::-1],2) for r in reversed(rows))
+               for c,(size,rows) in _COUNT_FONT.items()}
+
+def counter_rows(bits,w):
+    if not bits:return ()
     left=min(i%w for i in bits)
-    right=max(i%w for i in bits)+1
     bottom=max(bits)//w
-    if not 8<=bottom-min(bits)//w+1<=10:return None,bits
-    def matches(end,char,limit):
-        width,rows=_COUNT_FONT[char]
-        if end-width<left:return False
-        error=0
-        for y in range(10):
-            row=rows[-1-y] if y<len(rows) else 0
-            for x in range(width):
-                error+=bool(row & (1<<x))!=((bottom-y)*w+end-1-x in bits)
-            if error>limit:return False
-        return True
-    if not any(matches(right,c,6) for c in 'xX'):return None,bits
-    right-=_COUNT_FONT['x'][0]
-    digits=frozenset(i for i in bits if i%w<right)
-    if not digits:return None,bits
-    columns={i%w for i in digits}
-    value=''
-    while right>left:
-        while right>left and right-1 not in columns:right-=1
-        candidates=[c for c in _COUNT_FONT if c.isdigit() and matches(right,c,7)]
-        if len(candidates)!=1 or len(value)>=6:return None,digits
-        char=candidates[0]
-        value=char+value
-        right-=_COUNT_FONT[char][0]
-    return int(value),digits
+    rows=[0]*(bottom-min(bits)//w+1)
+    for i in bits:rows[bottom-i//w]|=1<<((i%w)-left)
+    return tuple(rows)
+
+def local_quantity(bits,w):
+    # Align each glyph independently. A touching × can share a column
+    # with the final digit, so its width must not anchor the entire number.
+    rows=counter_rows(bits,w)
+    if not 8<=len(rows)<=10:return None,bits
+    width=max(rows).bit_length()
+    ink=0
+    for row in rows:ink|=row
+    def error(start,char):
+        size,pattern=_COUNT_FONT[char][0],_COUNTER_BITS[char]
+        mask=(1<<size)-1
+        return sum(bin(((row>>start)&mask)^(pattern[y] if y<len(pattern) else 0)).count('1')
+                   for y,row in enumerate(rows))
+    ends=set()
+    for start in range(max(1,width-7),width-4):
+        if min(error(start,c) for c in 'xX')<=7:ends.add(start)
+    if not ends:return None,bits
+    results=set()
+    def visit(pos,value):
+        if value and any(abs(pos-end)<=1 for end in ends):
+            results.add(value)
+            return
+        if len(value)>=6 or pos+5>max(ends)+1:return
+        for char in '1236':
+            size=_COUNT_FONT[char][0]
+            for start in range(pos,min(pos+4,width-size+1)):
+                if ink>>pos & ((1<<(start-pos))-1):break
+                if error(start,char)<=(5 if char=='1' else 10):
+                    visit(start+size,value+char)
+    visit(0,'')
+    if len(results)==1:return int(results.pop()),bits
+    if len(ends)==1 and width-6 in ends:
+        cut=min(i%w for i in bits)+width-6
+        return None,frozenset(i for i in bits if i%w<cut)
+    return None,bits
 
 def quantity_images(bits,w,h,trim=True):
     # Leave a quiet border and use dark text on white for the Windows engine.
@@ -2476,6 +2492,8 @@ def scan_worker():
                 except Exception as exc:
                     if token!=scan_token:break
                     detail=''
+                    if location:
+                        scan_log('Цифры v2 • маска %s: %s'%(k,'.'.join(format(row,'x') for row in counter_rows(bits,w))))
                     if sample and location:
                         if clean!=bits:sample=list(quantity_images(bits,w,h))[-1]
                         path=file.with_name('count_error_%d.png'%k)
@@ -2684,7 +2702,7 @@ def poll_scan():
         if time.monotonic()-scan_time>.5:
             scan_time=float('inf')
             scan_jobs.put((scan_token,keys))
-            scan_log('читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
+            scan_log('Цифры v2 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
             assist.set(side+' • читаю стопки ('+str(len(keys))+')')
         while not scan_answers.empty():
             token,q=scan_answers.get()
