@@ -390,11 +390,9 @@ def available():
     if info['draft'] or info['prerelease'] or not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+',tag):
         return
     if tuple(map(int,tag[1:].split('.')))<=tuple(map(int,VERSION.split('.'))):return
-    asset=next(a for a in info['assets'] if a['name']=='TradeChat.zip')
-    url='https://github.com/Stanislawio/TradeChat/releases/download/'+tag+'/TradeChat.zip'
-    if asset['browser_download_url']!=url:raise ValueError()
+    url='https://raw.githubusercontent.com/Stanislawio/TradeChat/'+tag+'/TradeChat.zip'
     blob=fetch(url,3000000)
-    if asset['digest']!='sha256:'+hashlib.sha256(blob).hexdigest():raise ValueError()
+    if 'sha256:'+hashlib.sha256(blob).hexdigest() not in info['body'].splitlines():raise ValueError()
     data=package(io.BytesIO(blob))
     if ("VERSION='"+tag[1:]+"'").encode() not in data.splitlines():raise ValueError()
     return data

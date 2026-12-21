@@ -1,6 +1,6 @@
 # TradeChat
 
-[Скачать для Windows](https://github.com/Stanislawio/TradeChat/releases/latest/download/TradeChat.zip)
+[Скачать для Windows](https://raw.githubusercontent.com/Stanislawio/TradeChat/main/TradeChat.zip)
 
 Распакуйте архив в отдельную папку и запустите Start.bat.
 Для обновления достаточно заменить gifts.py в старой папке.
