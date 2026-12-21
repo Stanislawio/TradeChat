@@ -2187,7 +2187,12 @@ def calibrate(k):
 # footprint, colour and right-aligned stack label.
 FULL='Весь экран'
 side=FULL if prefs.get('auto_reader',True) else prefs.get('scan_area',FULL)
-screen_quotes={}
+class ScanGroups(dict):
+    def __init__(self):
+        super().__init__()
+        self.errors={}
+
+screen_quotes=ScanGroups()
 def full_slots():
     sw,sh=root.winfo_screenwidth(),root.winfo_screenheight()
     raw=pixels((0,0,sw,sh))
@@ -2213,6 +2218,9 @@ def count_mask(raw,w,h,aligned=True):
 
 # Small inventory counters. Each row is a bit mask, high bit on the left.
 _COUNT_FONT={
+    '3b':(8,(126,66,194,30,30,3,195,195,126)),
+    '8b':(8,(126,67,67,127,126,67,195,67,126)),
+    '5b':(8,(126,64,88,126,67,3,195,66,126)),
     # Alternate stroke positions captured in three-digit inventory labels.
     '2b':(8,(8,126,67,67,3,30,124,64,64,127)),
     '9b':(8,(126,99,67,99,127,63,67,99,126)),
@@ -2252,7 +2260,8 @@ def bag_counter(bits,w):
     columns={i%w for i in bits}
     solid=dense_rows=0
     for row in counter_rows(bits,w):
-        run=row
+        # Exclude the rightmost digit and suffix from the wrapping detector.
+        run=row & ((1<<max(0,right-min(columns)-13))-1)
         for _ in range(13):run&=run>>1
         solid|=run
         if run:dense_rows+=1
@@ -2293,7 +2302,7 @@ def local_quantity(bits,w):
             for start in range(pos,min(pos+4,width-size+1)):
                 if ink>>pos & ((1<<(start-pos))-1):break
                 mismatch=error(start,char)
-                if char in '29':mismatch=min(mismatch,error(start,char+'b'))
+                if char in '23589':mismatch=min(mismatch,error(start,char+'b'))
                 if mismatch<=(5 if char=='1' else 10):
                     visit(start+size,value+char,score+mismatch)
     visit(0,'',0)
@@ -2398,7 +2407,7 @@ def show_preview():
     preview.grid()
     preview.lift()
 def screen_text(groups):
-    return '\n'.join(label+' • '+money(sum(a*b for a,b in zip(q,rates['buy'])))+' • '+str(sum(q))+' шт.' if q else label+' • проверь количество' for label,q in groups.items())
+    return '\n'.join(label+' • '+money(sum(a*b for a,b in zip(q,rates['buy'])))+' • '+str(sum(q))+' шт.' if q else getattr(groups,'errors',{}).get(label,label+' • проверь количество') for label,q in groups.items())
 
 def pick_group():
     snapshot=screen_quotes.copy()
@@ -2507,8 +2516,8 @@ def scan_worker():
         token,keys=scan_jobs.get()
         q=[0]*5
         try:
-            groups={}
-            for k,w,h,bits,*location in keys:
+            groups=ScanGroups()
+            for index,(k,w,h,bits,*location) in enumerate(keys,1):
                 if token!=scan_token:break
                 started,text=time.monotonic(),None
                 sample=None
@@ -2516,7 +2525,7 @@ def scan_worker():
                     if len(location)>=3:
                         # Keep samples even when OCR returns a plausible but wrong number.
                         rows='.'.join(format(row,'x') for row in counter_rows(bits,w))
-                        scan_log('Цифры v3.5 • маска %s@%s,%s: %s'%(k,location[1],location[2],rows))
+                        scan_log('Цифры v3.6 • маска %s@%s,%s: %s'%(k,location[1],location[2],rows))
                     label=bag_counter(bits,w) if k==4 and location else bits
                     count,clean=local_quantity(label,w)
                     if clean is None:
@@ -2548,6 +2557,9 @@ def scan_worker():
                     scan_log('OCR %s: не прочитано «%s» (%s, %d точек) за %.1f с%s'%(k,text or '',type(exc).__name__,len(bits),time.monotonic()-started,detail))
                     if not location:raise
                     groups[location[0]]=None
+                    groups.errors.setdefault(location[0],f'{location[0]} • №{index}/{len(keys)} {names[k]} • не прочитано')
+                    scan_log(f'Сбой №{index}/{len(keys)} • {names[k]} • {location}')
+
                     continue
                 if location:
                     values=groups.setdefault(location[0],[0]*5)
@@ -2572,6 +2584,7 @@ def invalidate():
     scan_token+=1
     scan_key=scan_result=None
     screen_quotes.clear()
+    screen_quotes.errors.clear()
     hide_estimate()
 def stop_scan():
     global scanning,reader_timer,reader_auto,reader_target
@@ -2752,13 +2765,14 @@ def poll_scan():
         if time.monotonic()-scan_time>.5:
             scan_time=float('inf')
             scan_jobs.put((scan_token,keys))
-            scan_log('Цифры v3.5 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
+            scan_log('Цифры v3.6 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
             assist.set(side+' • читаю стопки ('+str(len(keys))+')')
         while not scan_answers.empty():
             token,q=scan_answers.get()
             if token!=scan_token:continue
             if isinstance(q,dict):
                 screen_quotes.update(q)
+                screen_quotes.errors.update(getattr(q,"errors",{}))
                 show_preview()
                 assist.set(screen_text(q))
                 if len(q)==1 and copy_quote.get() and foreground()==reader_target:
@@ -2792,6 +2806,7 @@ def use_quote():
         if copy_quote.get():output()
         assist.set('Сверь состав перед обменом')
         return
+    if screen_quotes and not any(screen_quotes.values()):return assist.set(screen_text(screen_quotes))
     if screen_quotes:return pick_group()
     if not scan_result:return assist.set('Нет готовой подсказки')
     global last_copy

@@ -66,3 +66,30 @@ for points,expected in ((a,23),(b,16),(nine_three,93),(seven_six,76),
     for _ in range(200):
         damaged = points.difference(rng.sample(sorted(points),2))
         assert local_quantity(bag_counter(damaged,52),52)[0]==expected,expected
+
+split_masks = {
+58:'337e7e.16c242.1cc3c3.cc2c0.1e7ec2.36fe7e.32c21a.c202.7e7e',
+20:'1f001ffe01e.37000fde01c.6001fffffc.337fff1ffffec.16c6037ffffec.1cc3037d9ffcc.c833e1ffff8e.1e837801e3f0f.368340003fe03.3283430003c00.c2430000000.7e7e0000000.10000000000',
+38:'337e7e.16c2c3.1cc2c3.cc2c0.1e7e78.36fe78.32c243.c242.7e7e',
+122:'19ff7f98.1b010198.e010118.61f1f18.e7c3c18.1b606018.1161619b.63211e.3f3f1c.80000',
+24:'3360ff.166003.1cff03.c633e.1e6678.366c40.326843.7843.707e',
+19:'1f001ffe01e.37000fde01c.3001fffffc.337f301ffffec.16c2307ffffec.1cc2307d9ffcc.cfc301ffff8e.1efe3001e3f0f.36c230003fe03.32c3360003c00.c23c0000000.7e380000000',
+57:'330c7e.160c42.1c18c3.c18c0.1e30c2.36207e.32601a.4002.ff7e',
+46:'337e60.16c260.1cc3ff.cc363.1e7f66.363f6c.32426c.c678.7e70.1000',
+31:'33307e.1630c3.1c30c3.c30c0.1e3078.363078.323643.3c42.387e',
+23:'337eff.16c203.1cc303.cc03e.1e7878.367840.32c243.c643.7e7e',
+30:'337e7e.16c6c3.1cc3c3.c83c0.1e8378.368378.328343.c242.7e7e.1000',
+29:'337eff.16c203.1cc203.cfc3e.1efe78.36c240.32c243.c643.7e7e',
+28:'337eff.16c203.1cc303.cc23e.1e7e78.36fe40.32c243.c243.7e7e',
+}
+
+split_stacks = [(1,58),(4,20),(3,38),(0,122),(4,20),(2,24),(4,20),(4,19),
+                (1,57),(2,46),(0,31),(3,38),(2,23),(0,30),(1,57),(1,29),
+                (0,30),(1,28),(0,30)]
+totals = [0]*5
+for kind,expected in split_stacks:
+    points = full_mask(split_masks[expected])
+    actual = local_quantity(bag_counter(points,52) if kind==4 else points,52)[0]
+    assert actual==expected,(actual,expected)
+    totals[kind]+=actual
+assert totals==[243,229,93,76,79]
