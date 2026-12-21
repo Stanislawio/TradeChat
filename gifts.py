@@ -2296,6 +2296,35 @@ def bag_counter(bits,w):
     base=max(i//w for i in bits if i%w>right-5)
     return frozenset(i for i in bits if i%w>gap and base-9<=i//w<=base)
 
+def small_bag_counter(bits,w):
+    # A 1×1 «Скромный подарок»: the wrapping shows below the digits and touches the
+    # left of the first digit. Keep the 9 rows that end at the bottom of ×, then drop
+    # at most 3 leading columns with ≤3 points and nothing in the upper half
+    # (a leading 1 has its points at the top, so it is never removed).
+    if not bits:return bits
+    right=max(i%w for i in bits)
+    base=max(i//w for i in bits if i%w>right-5)
+    top=base-8
+    kept=[i for i in bits if top<=i//w<=base]
+    for _ in range(3):
+        if not kept:break
+        first=min(i%w for i in kept)
+        column=[i for i in kept if i%w==first]
+        if len(column)>3 or any(i//w<top+4 for i in column):break
+        kept=[i for i in kept if i%w!=first]
+    return frozenset(kept)
+
+def gift_quantity(kind,bits,w):
+    # Count for one stack; the 1×1 bag fallback runs only when the normal reading fails.
+    label=bag_counter(bits,w) if kind==4 else bits
+    count,clean=local_quantity(label,w)
+    if count is None and kind==4:
+        small=small_bag_counter(bits,w)
+        if small and small!=label:
+            second,cleaned=local_quantity(small,w)
+            if second is not None:return second,cleaned,small
+    return count,clean,label
+
 def local_quantity(bits,w):
     # Align each glyph independently. A touching × can share a column
     # with the final digit, so its width must not anchor the entire number.
@@ -2615,8 +2644,10 @@ def scan_worker():
                         # Keep samples even when OCR returns a plausible but wrong number.
                         rows='.'.join(format(row,'x') for row in counter_rows(bits,w))
                         scan_log('Цифры v3.10 • маска %s@%s,%s: %s'%(k,location[1],location[2],rows))
-                    label=bag_counter(bits,w) if k==4 and location else bits
-                    count,clean=local_quantity(label,w)
+                    if location:count,clean,label=gift_quantity(k,bits,w)
+                    else:
+                        label=bits
+                        count,clean=local_quantity(label,w)
                     if clean is None:
                         text='неоднозначные цифры'
                         raise ValueError(text)
@@ -2776,8 +2807,7 @@ def same_stacks(a,b):
                 if u!=v and i==3 and len(x)>4:
                     # One changed digit can be less than 6% of a large mask.
                     def reading(points):
-                        label=bag_counter(points,x[1]) if x[0]==4 else points
-                        return local_quantity(label,x[1])[0]
+                        return gift_quantity(x[0],points,x[1])[0]
                     if reading(u)!=reading(v):return False
             elif i>=5 and type(u)==int and type(v)==int:
                 if abs(u-v)>3:return False  # position on screen

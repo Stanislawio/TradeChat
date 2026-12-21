@@ -93,3 +93,10 @@ for kind,expected in split_stacks:
     assert actual==expected,(actual,expected)
     totals[kind]+=actual
 assert totals==[243,229,93,76,79]
+
+# 1×1 «Скромный подарок» 5×: wrapping below the digits and on the left (owner's game, 21.12 23:20).
+single_bag = full_mask('1f.37.7.66ff.3c84.1d86.1980.3d84.34fc.2434.4.fc')
+assert local_quantity(bag_counter(single_bag,52),52)[0] is None  # the normal path cannot read it
+assert gift_quantity(4,single_bag,52)[0]==5
+fifteen = frozenset((10-y)*52+8*i+x+8 for i,c in enumerate('15×') for y,row in enumerate(_COUNTER_BITS[c]) for x in range(8) if row>>x & 1)
+assert gift_quantity(4,fifteen,52)[0]==15  # a leading 1 is never trimmed away
