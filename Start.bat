@@ -20,6 +20,7 @@ set "BASE=%LocalAppData%\Programs\Python\Python312\python.exe"
 :create
 "%BASE%" -m venv env || goto error
 :packages
+env\Scripts\python.exe -c "import customtkinter" >nul 2>&1 || env\Scripts\python.exe -m pip install -q --disable-pip-version-check customtkinter
 env\Scripts\python.exe gifts.py
 if not errorlevel 1 exit /b
 :error
