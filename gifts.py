@@ -1053,6 +1053,14 @@ def history_cross(row):
                     if edges<=radius-1:return True
     return False
 
+def same_recent(a,b):
+    # Within a short time the same request can move: toasts shift when the next one
+    # arrives and the chat scrolls, so the area above the line (a[1]) changes. The nick
+    # and the line itself stay the same, and that is enough to call it one event.
+    if min(len(a[2]),len(b[2]))>=16:return alike(a[2],b[2],.88) and alike(a[0],b[0],.88)
+    return alike(a[0],b[0],.93)
+REPEAT_WINDOW=30
+
 def fresh(kind,row,match_x,history=False):
     # Returns the event signature for a new event, otherwise None.
     # A record remembers whether the event was only seen as an old chat entry
@@ -1062,8 +1070,8 @@ def fresh(kind,row,match_x,history=False):
     sig=signature(row,kind,match_x)
     records=recent[kind]
     records[:]=[r for r in records if now-r[0]<600]
-    for i,(_,s,quiet) in enumerate(records):
-        if same_event(s,sig):
+    for i,(seen,s,quiet) in enumerate(records):
+        if same_event(s,sig) or (now-seen<REPEAT_WINDOW and same_recent(s,sig)):
             if quiet and not history and foreground()==bound:
                 records[i]=(now,s,False)
                 return s
