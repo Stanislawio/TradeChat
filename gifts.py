@@ -246,6 +246,7 @@ def clear():
     fields[0].select_range(0,'end')
 
 def output(voice=False):
+    if change_streak:return assist.set("Дождись проверки стопок")
     n=single_preview()
     if n is None:n=calc()
     if n is None:return
@@ -2192,6 +2193,50 @@ def full_slots():
     raw=pixels((0,0,sw,sh))
     return find_gifts(raw,sw,sh)
 
+def count_mask(raw,w,h,aligned=True):
+    # Keep antialiased grey strokes on the dark tile, not just bright white cores.
+    bits=set()
+    for i,g in enumerate(raw[1::4]):
+        if g<86:continue
+        b,r=raw[4*i],raw[4*i+2]
+        if min(r,b)>=75 and max(r,g,b)-min(r,g,b)<=48:bits.add(i)
+    if not aligned:return frozenset(bits)
+    # Ignore solitary speckles before looking for the gap between icon and label.
+    bits={i for i in bits if any(i+d in bits for d in (-w-1,-w,-w+1,-1,1,w-1,w,w+1))}
+    ink=sorted({i%w for i in bits})
+    if not ink or ink[-1]<w-9:return frozenset()
+    for a,b in reversed(list(zip(ink,ink[1:]))):
+        if b-a>6 and ink[-1]-b>=9:
+            bits={i for i in bits if i%w>=b}
+            break
+    return frozenset(bits)
+
+def quantity_images(bits,w,h):
+    # Leave a quiet border and use dark text on white for the Windows engine.
+    def render(points,scale):
+        left=min(i%w for i in points)
+        top=min(points)//w
+        width=max(i%w for i in points)-left+9
+        height=max(points)//w-top+9
+        buffer=bytearray(b'\xff'*(width*height*4))
+        for i in points:
+            pos=((i//w-top+4)*width+i%w-left+4)*4
+            buffer[pos:pos+4]=b'\0'*4
+        return png(buffer,width,height,scale)
+    if not bits:return
+    cols=sorted({i%w for i in bits})
+    # Drop only a separate, shorter x-shaped suffix. Never remove a full-height digit.
+    for a,b in reversed(list(zip(cols,cols[1:]))):
+        if b-a<2:continue
+        suffix=[i for i in bits if i%w>=b]
+        digits=bits.difference(suffix)
+        if (3<=cols[-1]-b<=8 and len(digits)>=12 and
+            min(suffix)//w>=min(digits)//w+2 and abs(max(suffix)//w-max(digits)//w)<=1):
+            bits=digits
+        break
+    yield render(bits,5)
+    yield render(bits,4)
+
 def find_gifts(raw,sw,sh):
     channel=raw[1::4]
     candidates={}
@@ -2227,20 +2272,14 @@ def find_gifts(raw,sw,sh):
         if any(x<r-4 and x+w>l+4 and y<b-4 and y+h>t+4 for l,t,r,b,*_ in found):continue
         # Quick dismissal of empty cells and unrelated UI.
         right=x+w-2
-        if not any(max(channel[j*sw+right-12:j*sw+right])>=165 for j in range(y+5,y+17)):continue
+        if not any(max(channel[j*sw+right-12:j*sw+right])>=100 for j in range(y+5,y+17)):continue
         if source==2 and not (dark_vertical(x,y,h) and dark_horizontal(x,y+h,w)):continue
         if cols==2 and dark_vertical(x+74,y,h):continue
         if rows==2 and dark_horizontal(x,y+76,w):continue
         k=grid_item(raw,sw,x,y,cols,rows)
         if k is None:continue
         label=b''.join(raw[4*(j*sw+right-52):4*(j*sw+right)] for j in range(y+3,y+19))
-        bits=mask(label)
-        ink=sorted({i%52 for i in bits})
-        if not ink or ink[-1]<43:continue
-        for a,b in reversed(list(zip(ink,ink[1:]))):
-            if b-a>5:
-                bits={i for i in bits if i%52>=b}
-                break
+        bits=count_mask(label,52,16)
         if len(bits)<6:continue
         found.append((x,y,x+w,y+h,k,frozenset(bits)))
     keys=[]
@@ -2250,6 +2289,7 @@ def find_gifts(raw,sw,sh):
     return tuple(keys) or None
 
 def single_preview():
+    if change_streak:return None
     if mode=='buy' and scanning and len(screen_quotes)==1 and not has_input():
         q=next(iter(screen_quotes.values()))
         if q:return sum(a*b for a,b in zip(q,rates['buy']))
@@ -2272,7 +2312,7 @@ def pick_group():
     def take(q):
         global last_copy
         w.destroy()
-        if token!=scan_token or not scanning:return assist.set('Снимок устарел • повтори')
+        if token!=scan_token or change_streak or not scanning:return assist.set('Снимок устарел • повтори')
         last_copy=None
         stop_scan()
         for v,n in zip(counts,q):v.set(str(n))
@@ -2341,14 +2381,7 @@ def grid_slots():
                 for b in range(rows):used.add((i+a,j+b))
             # White digits are right aligned and end with x.
             w,h=52,16
-            bits=mask(area(x+cols*74-w-2,y+3,w,h))
-            # Remove disconnected bright edges of the gift to the left of the digits.
-            ink=sorted({i%w for i in bits})
-            if not ink or ink[-1]<w-9:return None
-            for a,b in reversed(list(zip(ink,ink[1:]))):
-                if b-a>5:
-                    bits={i for i in bits if i%w>=b}
-                    break
+            bits=count_mask(area(x+cols*74-w-2,y+3,w,h),w,h)
             if len(bits)<6:return None
             keys.append((k,w,h,frozenset(bits)))
     return tuple(keys) or None
@@ -2365,7 +2398,7 @@ def read_slots():
         icon,qty=slot['boxes']
         k=identify(sample_icon(pixels(icon),*icon[2:]))
         if k is None:return None
-        bw=mask(pixels(qty))
+        bw=count_mask(pixels(qty),*qty[2:],aligned=False)
         if len(bw)<5:return None
         keys.append((k,qty[2],qty[3],frozenset(bw)))
     return tuple(keys)
@@ -2381,14 +2414,29 @@ def scan_worker():
             groups={}
             for k,w,h,bits,*location in keys:
                 if token!=scan_token:break
-                raw=b''.join(b'\xff'*4 if i in bits else b'\0'*4 for i in range(w*h))
                 started,text=time.monotonic(),None
+                sample=None
                 try:
-                    text=read_name(png(raw,w,h,4))
-                    count=parse_quantity(text)
-                    scan_log('OCR %s: «%s» → %d за %.1f с'%(k,text,count,time.monotonic()-started))
+                    for sample in quantity_images(bits,w,h):
+                        if token!=scan_token:break
+                        if len(bits)<12:raise ValueError('sparse')
+                        text=read_name(sample)
+                        try:count=parse_quantity(text)
+                        except ValueError:continue
+                        break
+                    else:raise ValueError('unreadable')
+                    if token!=scan_token:break
+                    scan_log('OCR %s: «%s» → %d (%d точек) за %.1f с'%(k,text,count,len(bits),time.monotonic()-started))
                 except Exception as exc:
-                    scan_log('OCR %s: не прочитано «%s» (%s) за %.1f с'%(k,text or '',type(exc).__name__,time.monotonic()-started))
+                    if token!=scan_token:break
+                    detail=''
+                    if sample and location:
+                        path=file.with_name('count_error_%d.png'%k)
+                        try:
+                            replace(path,sample)
+                            detail=' • '+path.name
+                        except OSError:pass
+                    scan_log('OCR %s: не прочитано «%s» (%s, %d точек) за %.1f с%s'%(k,text or '',type(exc).__name__,len(bits),time.monotonic()-started,detail))
                     if not location:raise
                     groups[location[0]]=None
                     continue
@@ -2399,17 +2447,23 @@ def scan_worker():
             if groups:q=groups
             if token==scan_token:scan_answers.put((token,q))
         except Exception:scan_answers.put((token,None))
-def invalidate():
-    global scan_token,scan_key,scan_result,last_copy
-    scan_token+=1
-    scan_key=scan_result=None
-    screen_quotes.clear()
+def hide_estimate():
+    global last_copy
     preview.grid_remove()
     if last_copy is not None:
         try:
             if root.clipboard_get()==last_copy:root.clipboard_clear()
         except tk.TclError:pass
         last_copy=None
+
+def invalidate():
+    global scan_token,scan_key,scan_result,change_streak,candidate_key
+    change_streak=0
+    candidate_key=None
+    scan_token+=1
+    scan_key=scan_result=None
+    screen_quotes.clear()
+    hide_estimate()
 def stop_scan():
     global scanning,reader_timer,reader_auto,reader_target
     if reader_timer is not None:
@@ -2528,7 +2582,9 @@ def scan_log(text):
         with eventfile.open('a',encoding='utf8') as out:out.write(time.strftime('%d.%m %H:%M:%S ')+'Поиск • '+text+'\n')
     except OSError:pass
 change_streak=0
+candidate_key=None
 def poll_scan():
+    global candidate_key
     global scan_key,scan_result,scan_time,last_copy,reader_timer,change_streak
     if not scanning:return
     try:
@@ -2538,6 +2594,7 @@ def poll_scan():
                 stop_scan()
                 assist.set('Авто • вернись в игру')
                 return
+            if change_streak:return
             if screen_quotes:
                 assist.set(screen_text(screen_quotes))
                 return
@@ -2547,12 +2604,22 @@ def poll_scan():
         keys=read_slots()
         if foreground()!=reader_target:return
         if same_stacks(keys,scan_key):keys=scan_key
-        if keys==scan_key:change_streak=0
+        if keys==scan_key:
+            show_preview_after_reset=bool(change_streak and screen_quotes)
+            change_streak=0
+            candidate_key=None
+            if show_preview_after_reset:
+                show_preview()
+                assist.set(screen_text(screen_quotes))
         elif scan_key is not None:
-            # A real change stays: wait for 3 polls in a row (about 1.5 s) before restarting,
-            # so a single unstable frame does not throw away the reading in progress.
-            change_streak+=1
-            if change_streak<3:return
+            if not change_streak or not same_stacks(keys,candidate_key):
+                candidate_key=keys
+                change_streak=1
+            else:change_streak+=1
+            if change_streak<3:
+                hide_estimate()
+                assist.set('Проверяю изменение стопок…')
+                return
             scan_log('состав изменён • '+stacks_diff(scan_key,keys))
             change_streak=0
         if keys==scan_key and scan_result:
@@ -2563,8 +2630,7 @@ def poll_scan():
             scan_key=keys
             scan_time=time.monotonic()
             if changed and (keys or not reader_auto):
-                alert('Состав изменён')
-                assist.set('Проверь подарки • пересчёт')
+                assist.set('Состав изменился • пересчёт')
             else:assist.set('Проверяю стопки…')
             return
         if not keys:return assist.set('Авто • открой инвентарь или обмен' if reader_auto else 'Нет видимых стопок' if side==FULL else side+' • не вижу все стопки')
@@ -2603,6 +2669,7 @@ def poll_scan():
     finally:
         if scanning:reader_timer=root.after(450 if reader_auto else 250,poll_scan)
 def use_quote():
+    if change_streak:return assist.set("Дождись проверки стопок")
     if len(screen_quotes)==1 and next(iter(screen_quotes.values())):
         q=next(iter(screen_quotes.values()))
         stop_scan()
