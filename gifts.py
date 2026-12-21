@@ -344,7 +344,7 @@ if sys.platform=='win32':
     root.protocol('WM_DELETE_WINDOW',lambda:(stop(''),root.destroy()))
 from tkinter import filedialog,messagebox
 import tempfile,zipfile
-VERSION='1.5.1'
+VERSION='1.5.2'
 script=Path(__file__).resolve()
 backup=script.with_name('gifts.previous.py')
 def checked(data):
@@ -482,7 +482,7 @@ def match(ref):
     if ref['screen']!=[root.winfo_screenwidth(),root.winfo_screenheight()]:return False
     if any(ref is refs.get(k) for k in ('confirm','request','request_confirm','invite')):
         toast=ref is refs.get('request') or ref is refs.get('invite')
-        pad=min(2,y,ref['screen'][1]-y-h) if toast else 0
+        pad=min(round(ref['screen'][1]*.115),y,ref['screen'][1]-y-h) if toast else 0
         margin=2 if ref is refs.get('invite') else 140
         left=min(x,margin)
         stride=w+left+min(margin,ref['screen'][0]-x-w)
@@ -494,14 +494,22 @@ def match(ref):
         size=len(ref['points'])
         if size<35:return False
         limit=(1<<w)-1
-        for dy in range(2*pad+1):
+        anchor=max(range(h),key=lambda i:target[i].bit_count())
+        pattern=target[anchor]
+        threshold=pattern.bit_count()*.64
+        for dy in range(2*pad,-1,-1):
+            rowbits=rows[dy+anchor]
+            if rowbits.bit_count()<threshold:continue
             for offset in range(stride-w+1):
+                if ((rowbits>>offset)&pattern).bit_count()<threshold:continue
                 common=count=0
-                for row,t in zip(rows[dy:],target):
+                for row,t in zip(rows[dy:dy+h],target):
                     line=(row>>offset)&limit
                     common+=(line&t).bit_count()
                     count+=line.bit_count()
-                if 2*common>=.85*(count+size):return True
+                if 2*common>=.85*(count+size):
+                    if toast:return y-pad+dy+anchor
+                    return True
         return False
     now=mask(pixels((x,y,w,h)))
     old=set(ref['points'])
@@ -515,7 +523,7 @@ accept_req=tk.BooleanVar()
 pending_kind='invite'
 kinds=('request','invite')
 labels={'request':'Заявка в твой отряд','invite':'Тебя приглашают в отряд'}
-history={k:[0,0,False] for k in kinds}
+
 def allow(k):return accept_req if k=='request' else accept
 def alert(text):
     banner.config(text=text+'  ×')
@@ -605,7 +613,8 @@ def freeze():
         refs.update(saved_refs)
         top.destroy()
         if kind in kinds:
-            history[kind]=[0,0,False]
+            recent[kind].clear()
+            candidates.pop(kind,None)
             watch.set(True)
             configure_squad()
             hint.set('Звук включён • Вернись в игру. Окно нужно только для автоприёма')
@@ -617,13 +626,13 @@ def freeze():
     top.bind('<Escape>',lambda e:top.destroy())
     top.focus_force()
 
-seen=False
-hits=misses=0
+
+
 pending_until=0
 def cancel_squad():
-    global pending_until,learning,hits
+    global pending_until,learning
     pending_until=0
-    hits=0
+    candidates.clear()
     learning=None
     if 89 in held:release(89)
 
@@ -656,11 +665,54 @@ def tap_y():
     win.keybd_event(89,win.MapVirtualKeyW(89,0),0,0)
     root.after(70,lambda:release(89) if 89 in held else None)
 
+recent={k:[] for k in kinds}
+candidates={}
+def signature(row):
+    # Keep only local masks of the message line and the time, never the full frame.
+    sw=root.winfo_screenwidth()
+    width=min(sw,round(370*sw/1440))
+    unit=sw/1440
+    def sample(left,top,w,h):
+        return mask(pixels((left,max(0,top),w,h)))
+    return (sample(0,row-round(7*unit),width,round(15*unit)),
+            sample(round(324*unit),row-round(31*unit),round(42*unit),round(17*unit)))
+
+def alike(a,b,minimum):
+    if not a or not b:return not a and not b
+    return 2*len(a&b)>=minimum*(len(a)+len(b))
+
+def same_event(a,b):
+    return alike(a[0],b[0],.91) and (min(len(a[1]),len(b[1]))<16 or alike(a[1],b[1],.92))
+
+def fresh(kind,row):
+    if not row:
+        candidates.pop(kind,None)
+        return False
+    sig=signature(row)
+    last=candidates.get(kind)
+    candidates[kind]=sig
+    if last is None or not same_event(last,sig):return False
+    now=time.monotonic()
+    records=recent[kind]
+    records[:]=[(t,s) for t,s in records if now-t<600]
+    for i,(_,s) in enumerate(records):
+        if same_event(s,sig):
+            records[i]=(now,s)
+            return False
+    records.append((now,sig))
+    del records[:-48]
+    return True
+
 def squad_step():
     global pending_kind,pending_until
     if learning or not watch.get() or updating or not bound or foreground()!=bound:
+        candidates.clear()
         cancel_pending()
+        if watch.get() and not learning and not updating and bound and foreground() is not None:
+            hint.set('Другое окно • вернись в игру или нажми F6 для привязки')
         return
+    if hint.get().startswith(('Другое окно','Сбой захвата')):
+        hint.set('Слежу за уведомлениями')
     if pending_until:
         prefix="request_" if pending_kind=="request" else ""
         if time.monotonic()>pending_until:
@@ -679,17 +731,8 @@ def squad_step():
     found=[]
     for k in kinds:
         if k not in refs:continue
-        h,m,latched=history[k]
-        if match(refs[k]):
-            h,m=h+1,0
-            if h>=2 and not latched:
-                found.append(k)
-                latched=True
-        else:
-            h,m=0,m+1
-            if m>=4:latched=False
-        history[k]=[h,m,latched]
-    if not found:return
+        if fresh(k,match(refs[k])):found.append(k)
+    if not found or foreground()!=bound:return
     pending_kind=found[0]
     hint.set(labels[pending_kind])
     alert(labels[pending_kind])
@@ -704,16 +747,16 @@ def squad_step():
             hint.set('Отряд • жду подтверждение')
 
 def cancel_pending():
-    global pending_until,hits
+    global pending_until
     pending_until=0
-    hits=0
+    candidates.clear()
 
 def monitor():
     try:squad_step()
     except Exception as exc:
-        watch.set(False)
-        configure_squad()
-        hint.set('Ошибка: '+str(exc)[:55])
+        cancel_pending()
+        candidates.clear()
+        hint.set('Сбой захвата, повторяю: '+str(exc)[:40])
     root.after(220,monitor)
 def toggle_squad():
     if squad.winfo_manager():squad.grid_remove()
