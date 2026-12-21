@@ -344,7 +344,7 @@ if sys.platform=='win32':
     root.protocol('WM_DELETE_WINDOW',lambda:(stop(''),root.destroy()))
 from tkinter import filedialog,messagebox
 import tempfile,zipfile
-VERSION='1.6.1'
+VERSION='1.6.2'
 script=Path(__file__).resolve()
 backup=script.with_name('gifts.previous.py')
 def checked(data):
@@ -691,10 +691,48 @@ def alike(a,b,minimum):
 def same_event(a,b):
     return alike(a[0],b[0],.91) and (min(len(a[1]),len(b[1]))<16 or alike(a[1],b[1],.92))
 
+# The notification history has a small white close cross beside the clock.
+history_until={}
+def history_cross(row):
+    scale=root.winfo_screenwidth()/1440
+    for unit in {1.0,round(scale,2)}:
+        if not .65<=unit<=2.5:continue
+        radius=max(3,round(4*unit))
+        half=radius+max(4,round(8*unit))
+        side=half*2+1
+        top=round(row-25*unit)-half
+        if top<0:continue
+        raw=pixels((round(382*unit)-half,top,side,side))
+        bright={i for i,g in enumerate(raw[1::4]) if g>=120 and min(raw[4*i],raw[4*i+2])>=110}
+        for y in range(radius,side-radius):
+            for x in range(half-2,half+3):
+                c=y*side+x
+                if not any(c+d in bright for d in (0,1,-1,side,-side)):continue
+                # Test both diagonals, including even-width icons.
+                for gap in (0,1):
+                    hits=0
+                    for i in range(1,radius+1):
+                        for sign in (-1,1):
+                            a=c+sign*i*side
+                            hits+=int(a-i in bright or a-i+1 in bright)
+                            hits+=int(a+i+gap in bright or a+i+gap-1 in bright)
+                    if hits<radius*3:continue
+                    edges=sum(c+i*d in bright for d in (side,-side,1,-1) for i in range(2,radius+1))
+                    if edges<=radius-1:return True
+    return False
+
 def fresh(kind,row):
     if not row:
         candidates.pop(kind,None)
         return False
+    now=time.monotonic()
+    if history_cross(row):
+        if now>=history_until.get(kind,0):
+            log_event('История чата • пропущено • '+labels[kind])
+        history_until[kind]=now+1
+        candidates.pop(kind,None)
+        return False
+    if now<history_until.get(kind,0):return False
     sig=signature(row)
     last=candidates.get(kind)
     candidates[kind]=row
