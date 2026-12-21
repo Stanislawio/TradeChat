@@ -4,3 +4,4 @@ env/
 *.previous.py
 __pycache__/
 *.zip
+*.dat

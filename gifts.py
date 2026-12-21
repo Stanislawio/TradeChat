@@ -344,7 +344,7 @@ if sys.platform=='win32':
     root.protocol('WM_DELETE_WINDOW',lambda:(stop(''),root.destroy()))
 from tkinter import filedialog,messagebox
 import tempfile,zipfile
-VERSION='1.5.2'
+VERSION='1.6.0'
 script=Path(__file__).resolve()
 backup=script.with_name('gifts.previous.py')
 def checked(data):
@@ -735,6 +735,7 @@ def squad_step():
     if not found or foreground()!=bound:return
     pending_kind=found[0]
     hint.set(labels[pending_kind])
+    for kind in found:tg_send(labels[kind])
     alert(labels[pending_kind])
     if len(found)==1 and allow(pending_kind).get():
         if task is not None and note.get().startswith('Локация'):
@@ -773,6 +774,150 @@ for j,k in enumerate(kinds):
     tk.Checkbutton(squad,text='Автоприём',variable=allow(k),command=lambda k=k:configure_accept(k),selectcolor='#22312e').grid(row=4,column=j)
 tk.Label(squad,textvariable=hint,wraplength=260,fg=mint).grid(row=5,column=0,columnspan=2)
 
+import queue,threading,secrets,urllib.error
+tg_file=Path(os.environ.get('LOCALAPPDATA',str(file.parent)))/'TradeChat'/'telegram.dat'
+def protect(data,decode=False):
+    class Blob(ctypes.Structure):
+        _fields_=[('size',ctypes.c_uint32),('ptr',ctypes.c_void_p)]
+    buf=ctypes.create_string_buffer(data)
+    src=Blob(len(data),ctypes.addressof(buf))
+    dst=Blob()
+    api=ctypes.windll.crypt32
+    fn=api.CryptUnprotectData if decode else api.CryptProtectData
+    if not fn(ctypes.byref(src),None,None,None,None,1,ctypes.byref(dst)):
+        raise OSError('Windows DPAPI')
+    try:return ctypes.string_at(dst.ptr,dst.size)
+    finally:ctypes.windll.kernel32.LocalFree(ctypes.c_void_p(dst.ptr))
+
+tg={}
+tg_status=tk.StringVar(value='Telegram не подключён')
+try:
+    if tg_file.exists():
+        tg=json.loads(protect(tg_file.read_bytes(),True))
+        tg_status.set('Telegram подключён')
+except Exception:
+    tg={}
+    tg_status.set('Повтори подключение Telegram')
+tg_on=tk.BooleanVar(value=bool(tg.get('enabled')))
+tg_tasks=queue.Queue()
+tg_results=queue.Queue()
+tg_generation=0
+tg_window=None
+tg_code=None
+def save_tg():
+    if not tg:return
+    tg['enabled']=tg_on.get()
+    try:
+        tg_file.parent.mkdir(parents=True,exist_ok=True)
+        replace(tg_file,protect(json.dumps(tg).encode()))
+        tg_status.set('Telegram включён' if tg_on.get() else 'Telegram выключен')
+    except Exception:tg_status.set('Не сохранено • действует до выхода')
+def tg_api(token,method,body):
+    if not re.fullmatch(r'[0-9]+:[A-Za-z0-9_-]{20,}',token):raise ValueError()
+    req=urllib.request.Request('https://api.telegram.org/bot'+token+'/'+method,
+        data=json.dumps(body).encode(),headers={'Content-Type':'application/json'})
+    with urllib.request.urlopen(req,timeout=8) as response:
+        result=json.load(response)
+    if not result.get('ok'):raise ValueError()
+    return result['result']
+
+def personal_chat(updates,code):
+    for update in reversed(updates):
+        m=update.get('message',{})
+        c=m.get('chat',{})
+        if c.get('type')=='private' and c.get('id') and c['id']==m.get('from',{}).get('id') and m.get('text','').strip()==code:
+            return c['id']
+
+def tg_worker():
+    while True:
+        gen,action,config,text=tg_tasks.get()
+        if gen!=tg_generation:continue
+        linked=None
+        try:
+            token=config['token']
+            if action=='link':
+                chat=personal_chat(tg_api(token,'getUpdates',{'timeout':0,'limit':100}),text)
+                if not chat:
+                    tg_results.put((gen,'Отправь код боту в личку и повтори',None))
+                    continue
+                config['chat_id']=chat
+                text='TradeChat • Уведомления об отряде подключены'
+            if gen!=tg_generation:continue
+            tg_api(token,'sendMessage',{'chat_id':config['chat_id'],'text':text})
+            if action=='link':linked=config
+            message='Отправлено в Telegram'
+        except urllib.error.HTTPError as err:
+            message={401:'Проверь токен',403:'Разблокируй бота',409:'Бот занят другим приложением',429:'Лимит Telegram. Повтори позже'}.get(err.code,'Ошибка Telegram '+str(err.code))
+        except ValueError:message='Проверь токен бота'
+        except Exception:message='Telegram недоступен • проверь сеть'
+        tg_results.put((gen,message,linked))
+
+def tg_poll():
+    global tg
+    while not tg_results.empty():
+        gen,message,linked=tg_results.get()
+        if gen!=tg_generation:continue
+        tg_status.set(message)
+        if linked:
+            tg=linked
+            tg_on.set(True)
+            save_tg()
+            if tg_window and tg_window.winfo_exists():tg_window.destroy()
+    root.after(200,tg_poll)
+
+def tg_send(text,test=False):
+    if tg and (test or tg_on.get()):
+        tg_tasks.put((tg_generation,'send',tg.copy(),'TradeChat • '+text+' • '+time.strftime('%H:%M:%S')))
+    elif test:tg_status.set('Сначала подключи бота')
+
+def telegram():
+    global tg_window
+    if tg_window and tg_window.winfo_exists():
+        tg_window.lift()
+        return
+    stop('Настройка Telegram')
+    w=tg_window=tk.Toplevel(root)
+    w.title('TradeChat • Telegram')
+    w.attributes('-topmost',True)
+    w.configure(bg=bg,padx=12,pady=10)
+    def line(widget):
+        widget.pack(fill='x',pady=4)
+        return widget
+    code='TC-'+secrets.token_hex(4).upper()
+    line(tk.Label(w,text='1. Создай отдельного бота через @BotFather → /newbot\n2. Вставь токен только в это поле',justify='left'))
+    entry=line(tk.Entry(w,show='*',bg='#293747',insertbackground='white'))
+    line(tk.Label(w,text='3. Отправь своему боту этот код в личку'))
+    def copy_code():
+        root.clipboard_clear()
+        root.clipboard_append(code)
+    line(tk.Button(w,text=code+'   •   Копировать',command=copy_code,bg='#293747'))
+    def link():
+        global tg_generation
+        token=entry.get().strip()
+        if not token:return tg_status.set('Вставь токен')
+        tg_generation+=1
+        tg_status.set('Проверяю код…')
+        tg_tasks.put((tg_generation,'link',{'token':token},code))
+    line(tk.Button(w,text='Подключить и отправить тест',command=link,bg=mint,fg=bg))
+    def disconnect():
+        global tg_generation,tg
+        tg_generation+=1
+        tg={}
+        tg_on.set(False)
+        try:tg_file.unlink(missing_ok=True)
+        except OSError:return tg_status.set('Не удалось удалить telegram.dat')
+        tg_status.set('Telegram отключён')
+        w.destroy()
+    if tg:
+        line(tk.Checkbutton(w,text='Пересылать уведомления',variable=tg_on,command=save_tg,selectcolor='#22312e'))
+        line(tk.Button(w,text='Проверить доставку',command=lambda:tg_send('Проверка связи',True),bg='#293747'))
+        line(tk.Button(w,text='Удалить подключение',command=disconnect,bg='#293747'))
+    line(tk.Label(w,textvariable=tg_status,fg=blue))
+
+put(tk.Button(text='Telegram',command=telegram,bg='#254968'),16)
+put(tk.Label(textvariable=tg_status,fg=blue,wraplength=140),16,1,2)
+threading.Thread(target=tg_worker,daemon=True).start()
+tg_poll()
 if sys.platform=='win32':
     root.protocol('WM_DELETE_WINDOW',lambda:(cancel_squad(),stop(''),root.destroy()))
     tick()
