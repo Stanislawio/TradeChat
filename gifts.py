@@ -2500,7 +2500,10 @@ def find_gifts(raw,sw,sh,trade=None):
         if k is None:continue
         label=b''.join(raw[4*(j*sw+right-52):4*(j*sw+right)] for j in range(y+3,y+19))
         bits=count_mask(label,52,16)
-        if len(bits)<6:continue
+        # A real count label (digits and ×) has 45–276 points in the owner's game.
+        # A few stray strokes or a fully bright UI block is not a stack, and must not
+        # mark its whole screen area as unread.
+        if len(bits)<30 or len(bits)>52*16//2:continue
         found.append((x,y,x+w,y+h,k,frozenset(bits)))
     keys=[]
     for x,y,r,b,k,bits in sorted(found,key=lambda item:(item[1],item[0])):

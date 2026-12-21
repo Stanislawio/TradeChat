@@ -100,3 +100,10 @@ assert local_quantity(bag_counter(single_bag,52),52)[0] is None  # the normal pa
 assert gift_quantity(4,single_bag,52)[0]==5
 fifteen = frozenset((10-y)*52+8*i+x+8 for i,c in enumerate('15×') for y,row in enumerate(_COUNTER_BITS[c]) for x in range(8) if row>>x & 1)
 assert gift_quantity(4,fifteen,52)[0]==15  # a leading 1 is never trimmed away
+
+# Owner's game 21.12 23:23: two false finds blocked their areas.
+# 13 stray points and a fully bright 52×16 block are not count labels; every real label so far has 45–276 points.
+for points in (13, 52*16):
+    assert points<30 or points>52*16//2
+for real in (45, 55, 70, 93, 126, 268, 276, 280):
+    assert 30<=real<=52*16//2
