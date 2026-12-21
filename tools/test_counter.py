@@ -43,3 +43,16 @@ assert len(real_bag)==268
 assert local_quantity(bag_counter(real_bag,52),52)[0]==79
 assert local_quantity(real_large,52)[0]==229
 assert bag_counter(three_digits,52)==three_digits
+
+eight = full_mask('337e.1ec3.ec3.cc3.1e7e.127e.12c3.43.7e')
+eighty_five = full_mask('337e7e.16c2c3.1cc2c3.cc0c3.1ec27e.367e7e.323ac3.243.fe7e')
+fifty = full_mask('1f001ffe01e.37000fde01c.e001fffffc.66fcfc1ffffec.2d84c47ffffec.3987867d9ffcc.1907801ffff8e.3d078401e3f0f.2d06fc003fe03.6586340003c00.186040000000.fcfc0000000.20000000000')
+for points,expected in ((eight,8),(eighty_five,85),(fifty,50)):
+    assert local_quantity(bag_counter(points,52),52)[0]==expected,expected
+
+# Fixed-width cells include the blank space after a narrow 1.
+for number in range(1,1000):
+    points = frozenset((12-y)*52+8*i+x for i,c in enumerate(str(number)+'×')
+                       for y,row in enumerate(_COUNTER_BITS[c])
+                       for x in range(8) if row>>x & 1)
+    assert local_quantity(points,52)[0]==number,number

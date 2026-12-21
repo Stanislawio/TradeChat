@@ -2213,6 +2213,10 @@ def count_mask(raw,w,h,aligned=True):
 
 # Small inventory counters. Each row is a bit mask, high bit on the left.
 _COUNT_FONT={
+    '0':(8,(8,126,195,195,193,193,193,195,67,126)),
+    '5':(8,(127,64,92,126,67,3,67,67,126)),
+    '8':(8,(126,194,195,126,126,195,195,195,126)),
+    'single':(6,(18,18,30,12,28,30,51)),
     '1':(5,(7,15,27,3,3,3,3,3,3)),
     '2':(8,(126,194,194,2,30,124,192,192,255)),
     '3':(8,(126,99,67,30,30,3,195,67,126)),
@@ -2260,7 +2264,8 @@ def bag_counter(bits,w):
 def local_quantity(bits,w):
     # Align each glyph independently. A touching × can share a column
     # with the final digit, so its width must not anchor the entire number.
-    rows=counter_rows(bits,w)
+    # A leading 5 can have an empty first column. Allow one blank column.
+    rows=tuple(row<<1 for row in counter_rows(bits,w))
     if not 8<=len(rows)<=10:return None,bits
     width=max(rows).bit_length()
     ink=0
@@ -2272,15 +2277,15 @@ def local_quantity(bits,w):
                    for y,row in enumerate(rows))
     ends=set()
     for start in range(max(1,width-7),width-4):
-        if min(error(start,c) for c in 'xX×')<=7:ends.add(start)
+        if min(error(start,c) for c in ('x','X','×','single'))<=7:ends.add(start)
     if not ends:return None,bits
     results={}
     def visit(pos,value,score):
-        if value and any(abs(pos-end)<=1 for end in ends):
+        if value and any(abs(pos-end)<=1 or (1<end-pos<=3 and not (ink>>pos)&((1<<(end-pos))-1)) for end in ends):
             results[value]=min(score,results.get(value,score))
             return
         if len(value)>=6 or pos+5>max(ends)+1:return
-        for char in '1234679':
+        for char in '0123456789':
             size=_COUNT_FONT[char][0]
             for start in range(pos,min(pos+4,width-size+1)):
                 if ink>>pos & ((1<<(start-pos))-1):break
@@ -2290,10 +2295,11 @@ def local_quantity(bits,w):
     visit(0,'',0)
     # A close alternative must not veto an exact match. Reject near ties.
     ranked=sorted((score,value) for value,score in results.items())
-    if ranked and (len(ranked)==1 or ranked[1][0]-ranked[0][0]>=4):
+    if ranked and not ranked[0][1].startswith('0') and (len(ranked)==1 or ranked[1][0]-ranked[0][0]>=4):
         return int(ranked[0][1]),bits
+    if ranked:return None,None  # Conflicting readings or leading zero: never guess via OCR.
     if len(ends)==1 and width-6 in ends:
-        cut=min(i%w for i in bits)+width-6
+        cut=min(i%w for i in bits)+width-7
         return None,frozenset(i for i in bits if i%w<cut)
     return None,bits
 
@@ -2506,9 +2512,12 @@ def scan_worker():
                     if len(location)>=3:
                         # Keep samples even when OCR returns a plausible but wrong number.
                         rows='.'.join(format(row,'x') for row in counter_rows(bits,w))
-                        scan_log('Цифры v3.3 • маска %s@%s,%s: %s'%(k,location[1],location[2],rows))
+                        scan_log('Цифры v3.4 • маска %s@%s,%s: %s'%(k,location[1],location[2],rows))
                     label=bag_counter(bits,w) if k==4 and location else bits
                     count,clean=local_quantity(label,w)
+                    if clean is None:
+                        text='неоднозначные цифры'
+                        raise ValueError(text)
                     if count is not None:
                         text='шаблоны'
                     else:
@@ -2658,6 +2667,12 @@ def same_stacks(a,b):
         for i,(u,v) in enumerate(zip(x,y)):
             if isinstance(u,frozenset):
                 if not alike(u,v,.94):return False
+                if u!=v and i==3 and len(x)>4:
+                    # One changed digit can be less than 6% of a large mask.
+                    def reading(points):
+                        label=bag_counter(points,x[1]) if x[0]==4 else points
+                        return local_quantity(label,x[1])[0]
+                    if reading(u)!=reading(v):return False
             elif i>=5 and type(u)==int and type(v)==int:
                 if abs(u-v)>3:return False  # position on screen
             elif u!=v:return False  # kind of gift, label size, screen area
@@ -2733,7 +2748,7 @@ def poll_scan():
         if time.monotonic()-scan_time>.5:
             scan_time=float('inf')
             scan_jobs.put((scan_token,keys))
-            scan_log('Цифры v3.3 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
+            scan_log('Цифры v3.4 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
             assist.set(side+' • читаю стопки ('+str(len(keys))+')')
         while not scan_answers.empty():
             token,q=scan_answers.get()
