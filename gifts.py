@@ -142,7 +142,7 @@ def show_chat():
         stop('Остановлено • '+"F7"+' для запуска')
         panel.grid_remove()
     else:panel.grid(row=11,column=0,columnspan=3,sticky='ew')
-put(tk.Button(text='Авточат  ▾',command=show_chat,bg='#293747'),10,0,3)
+put(tk.Button(text='Авточат и разворот  ▾',command=show_chat,bg='#293747'),10,0,3)
 settings=file.with_name('chat.json')
 opts=read(settings)
 msg=tk.StringVar(value=opts.get('text',''))
@@ -151,7 +151,21 @@ note=tk.StringVar(value="F7"+' — запуск в игре   •   F10 — ст
 editor=tk.Text(panel,height=3,width=31,wrap='word',bg='#22312e',insertbackground='white')
 editor.insert('1.0',msg.get())
 editor.grid(row=0,column=0,columnspan=2,sticky='ew',pady=4)
-tk.Checkbutton(panel,text='Менять локацию через F',variable=travel,selectcolor='#22312e').grid(row=1,column=0,columnspan=2)
+chat_on=tk.BooleanVar(value=opts.get('chat',True))
+turn_on=tk.BooleanVar(value=opts.get('rotate',travel.get()))
+modes=tk.Frame(panel)
+modes.grid(row=1,column=0,columnspan=2)
+for j,(label,var) in enumerate([('Авточат',chat_on),('Разворот',turn_on)]):
+    tk.Checkbutton(modes,text=label,variable=var,selectcolor='#22312e').grid(row=0,column=j)
+transition=tk.Checkbutton(modes,text='Менять локацию через F',variable=travel,selectcolor='#22312e')
+transition.grid(row=1,column=0,columnspan=2)
+def sync_modes(*_):
+    both=chat_on.get() and turn_on.get()
+    if not both:travel.set(False)
+    transition.config(state='normal' if both else 'disabled')
+    note.set('F7 — один разворот' if turn_on.get() and not chat_on.get() else 'F7 — старт • F10 — стоп')
+for var in (chat_on,turn_on):var.trace_add('write',sync_modes)
+sync_modes()
 opener=tk.StringVar(value=opts.get('opener','Enter'))
 tk.Label(panel,text='Открыть чат').grid(row=8,column=0,sticky='w')
 menu=tk.OptionMenu(panel,opener,'Enter','/','/ + Backspace')
@@ -188,7 +202,17 @@ def press(code,ms):
     win.keybd_event(code,win.MapVirtualKeyW(code,0),0,0)
     yield ms
     release(code)
+def rotate(o):
+    note.set('Поворот • F10 — стоп')
+    for i in range(32):
+        dx=round((i+1)*o['turn']/32)-round(i*o['turn']/32)
+        win.mouse_event(1,dx,0,0,0)
+        yield 12
+
 def cycle(o):
+    if not o['chat']:
+        yield from rotate(o)
+        return
     location=0
     ready=[0.0,0.0]
     while True:
@@ -210,12 +234,9 @@ def cycle(o):
         yield from press(13,50)
         ready[location]=time.monotonic()+o['interval']
         yield 650
+        if o['rotate']:
+            yield from rotate(o)
         if o['travel']:
-            note.set('Поворот • F10 — стоп')
-            for i in range(32):
-                dx=round((i+1)*o['turn']/32)-round(i*o['turn']/32)
-                win.mouse_event(1,dx,0,0,0)
-                yield 12
             yield 450
             yield from press(70,o['hold'])
             location=1-location
@@ -265,12 +286,18 @@ def begin():
     elif not re.match(r'^(?:STALCRAFT|STALZONE?|СТАЛЗОНА?|СТАЛКРАФТ)(?:$|[: —–-])',title(target[0]).strip()):
         note.set('Нажми F6 в игре для привязки')
         return
-    o={k:interval_seconds(v.get()) if k=='interval' else int(v.get()) for k,v in params.items()}
-    o.update(text=editor.get('1.0','end-1c').strip(),travel=travel.get(),opener=opener.get())
-    if not 1<=abs(o['turn'])<=50000:raise ValueError('Сдвиг от 1 до 50000 по модулю')
-    if not o['text'] or not o['text'].isprintable():raise ValueError('Введи одну строку')
-    if not 1<=o['load']<=600 or not 30<=o['hold']<=10000:
-            raise ValueError('Проверь интервал, загрузку и F')
+    o={k:v.get() for k,v in params.items()}
+    o.update(text=editor.get('1.0','end-1c').strip(),chat=chat_on.get(),rotate=turn_on.get(),travel=travel.get(),opener=opener.get())
+    if not (o['chat'] or o['rotate']):raise ValueError('Выбери авточат или разворот')
+    if o['chat']:
+        o['interval']=interval_seconds(o['interval'])
+        if not o['text'] or not o['text'].isprintable():raise ValueError('Введи одну строку')
+    if o['rotate']:
+        o['turn']=int(o['turn'])
+        if not 1<=abs(o['turn'])<=50000:raise ValueError('Проверь сдвиг мыши')
+    if o['travel']:
+        o['load'],o['hold']=int(o['load']),int(o['hold'])
+        if not 1<=o['load']<=600 or not 30<=o['hold']<=10000:raise ValueError('Проверь загрузку и F')
     settings.write_text(json.dumps(o),'utf8')
     task=cycle(o)
     due=time.monotonic()+.35
@@ -310,7 +337,7 @@ if sys.platform=='win32':
     tick()
 from tkinter import filedialog,messagebox
 import tempfile,zipfile
-VERSION='1.2.0'
+VERSION='1.3.0'
 script=Path(__file__).resolve()
 backup=script.with_name('gifts.previous.py')
 def checked(data):
@@ -362,7 +389,7 @@ def update_app(rollback=False):
             text='Установить '+Path(name).name+'? Приложение выполнит код из архива. Продолжай только если доверяешь источнику.'
         if not messagebox.askyesno('Обновление',text+'\nПрограмма перезапустится. Количество подарков сбросится.',parent=root,default='no'):return
         config={k:v.get() for k,v in params.items()}
-        config.update(text=editor.get('1.0','end-1c'),travel=travel.get(),opener=opener.get())
+        config.update(text=editor.get('1.0','end-1c'),chat=chat_on.get(),rotate=turn_on.get(),travel=travel.get(),opener=opener.get())
         replace(settings,json.dumps(config).encode())
         if rollback: replace(pause_file,b'paused')
         install(data)
