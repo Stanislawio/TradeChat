@@ -2200,10 +2200,16 @@ class ScanGroups(dict):
         self.errors={}
 
 screen_quotes=ScanGroups()
+trade_visible=False
 def full_slots():
+    global trade_visible
     sw,sh=root.winfo_screenwidth(),root.winfo_screenheight()
     raw=pixels((0,0,sw,sh))
-    return find_gifts(raw,sw,sh)
+    trade=trade_origin(raw[1::4],sw,sh)
+    if trade_visible!=(trade is not None):
+        trade_visible=trade is not None
+        scan_log('Обмен • только нижний блок' if trade_visible else 'Обмен • выход')
+    return find_gifts(raw,sw,sh,trade)
 
 def count_mask(raw,w,h,aligned=True):
     # Keep antialiased grey strokes on the dark tile, not just bright white cores.
@@ -2349,52 +2355,84 @@ def quantity_images(bits,w,h,trim=True):
     yield render(bits,5)
     yield render(bits,4)
 
-def find_gifts(raw,sw,sh):
+def trade_origin(channel,sw,sh):
+    # Two 592x260 panels, 407 px apart. The grid rails and player
+    # headers stay visible even before the partner unlocks the offer.
+    y=sh//2+58
+    if y<448 or y+260>sh:return None
+    for x in range(max(0,sw//2-650),min(sw-592,sw//2-624)):
+        def panel(top):
+            def rail(col):
+                return sum(v<16 for v in channel[(top+3)*sw+col:(top+257)*sw+col:sw*3])>55
+            if not (rail(x) or rail(x+592)):return False
+            # Header separators at the player and money columns provide
+            # a second anchor when an overlay hides one outer rail.
+            if not (rail(x) and rail(x+592)):
+                def divider(col):
+                    return sum(channel[j*sw+col]+5<channel[j*sw+col-2]
+                               for j in range(top-39,top-6,2))>=13
+                if not (divider(x+222) and divider(x+370)):return False
+            header=channel[(top-32)*sw+x+5:(top-32)*sw+x+587:5]
+            return sum(28<=v<=105 for v in header)>75
+        if panel(y) and panel(y-407):return x,y
+    return None
+
+def find_gifts(raw,sw,sh,trade=None):
     channel=raw[1::4]
     candidates={}
-    # 74×76 cells at the game's default UI scale. The light bar has
-    # approximately four pixels of inset on both sides of an item.
-    for line in re.finditer(rb'[\x66-\xff]{61,}',channel):
-        length=line.end()-line.start()
-        if 61<=length<=70:cols=1
-        elif 134<=length<=144:cols=2
-        else:continue
-        bottom,x=divmod(line.start(),sw)
-        if bottom<74 or x+length>sw:continue
-        bar=channel[line.start()+6:line.end()-6]
-        if max(bar)-min(bar)>20:continue
-        x=x+(length-74*cols)//2
-        for rows in range(1,cols+1):
-            candidates[x,bottom+1-76*rows,cols,rows]=1
-    # Personal storage is a single 8-column grid beside the inventory.
-    # Locate its outer rails even on slightly cropped desktops.
     shelf=None
-    sy=sh//2-320
-    if sy>=0 and sy+638<=sh:
-        for sx in range(max(0,sw//2-625),min(sw-592,sw//2-600)):
-            def rail(x):
-                return sum(v<16 for v in channel[(sy+4)*sw+x:(sy+632)*sw+x:sw*4])>=120
-            if rail(sx) and rail(sx+592) and sum(v<16 for v in channel[(sy+4)*sw+sx+5:(sy+632)*sw+sx+5:sw*4])<80:
-                shelf=sx
-                break
-    if shelf is not None:
-        for j in range(8):
+    if trade is None:
+        # 74×76 cells at the game's default UI scale. The light bar has
+        # approximately four pixels of inset on both sides of an item.
+        for line in re.finditer(rb'[\x66-\xff]{61,}',channel):
+            length=line.end()-line.start()
+            if 61<=length<=70:cols=1
+            elif 134<=length<=144:cols=2
+            else:continue
+            bottom,x=divmod(line.start(),sw)
+            if bottom<74 or x+length>sw:continue
+            bar=channel[line.start()+6:line.end()-6]
+            if max(bar)-min(bar)>20:continue
+            x=x+(length-74*cols)//2
+            for rows in range(1,cols+1):
+                candidates[x,bottom+1-76*rows,cols,rows]=1
+        # Personal storage is a single 8-column grid beside the inventory.
+        # Locate its outer rails even on slightly cropped desktops.
+        sy=sh//2-320
+        if sy>=0 and sy+638<=sh:
+            for sx in range(max(0,sw//2-625),min(sw-592,sw//2-600)):
+                def rail(x):
+                    return sum(v<16 for v in channel[(sy+4)*sw+x:(sy+632)*sw+x:sw*4])>=120
+                if rail(sx) and rail(sx+592) and sum(v<16 for v in channel[(sy+4)*sw+sx+5:(sy+632)*sw+sx+5:sw*4])<80:
+                    shelf=sx
+                    break
+        if shelf is not None:
+            for j in range(8):
+                for i in range(8):
+                    for cols,rows in ((1,1),(2,1),(2,2)):
+                        if i+cols<=8:
+                            candidates[shelf+74*i,sy+76*j,cols,rows]=3 if j+rows>8 else 2
+        # Additional anchors for familiar screens when bars are dim.
+        for x,y,n in ((-637,-349,3),(-637,58,3),(67,-320,8)):
+            for j in range(n):
+                for i in range(8):
+                    for cols,rows in ((1,1),(2,1),(2,2)):
+                        if i+cols<=8 and j+rows<=n:
+                            candidates[sw//2+x+74*i,sh//2+y+76*j,cols,rows]=2
+        # The last full row can start a 2x2 tile whose bottom bar is clipped.
+        # Both trade panels and the inventory still show the label and upper icon.
+        for x,y in ((67,212),(-637,-197),(-637,210)):
+            for i in range(7):
+                candidates[sw//2+x+74*i,sh//2+y,2,2]=3
+    else:
+        tx,ty=trade
+        # Do not send inventory or the player's own offer to the reader.
+        candidates={}
+        for j in range(3):
             for i in range(8):
                 for cols,rows in ((1,1),(2,1),(2,2)):
                     if i+cols<=8:
-                        candidates[shelf+74*i,sy+76*j,cols,rows]=3 if j+rows>8 else 2
-    # Additional anchors for familiar screens when bars are dim.
-    for x,y,n in ((-637,-349,3),(-637,58,3),(67,-320,8)):
-        for j in range(n):
-            for i in range(8):
-                for cols,rows in ((1,1),(2,1),(2,2)):
-                    if i+cols<=8 and j+rows<=n:
-                        candidates[sw//2+x+74*i,sh//2+y+76*j,cols,rows]=2
-    # The last full row can start a 2x2 tile whose bottom bar is clipped.
-    # Both trade panels and the inventory still show the label and upper icon.
-    for x,y in ((67,212),(-637,-197),(-637,210)):
-        for i in range(7):
-            candidates[sw//2+x+74*i,sh//2+y,2,2]=3
+                        candidates[tx+74*i,ty+76*j,cols,rows]=3 if j+rows>3 else 2
     def dark_vertical(x,y,h):
         return any(sum(v<16 for v in channel[(y+4)*sw+x+d:(y+h-3)*sw+x+d:sw])>.72*(h-7) for d in (0,-1,1) if 0<=x+d<sw)
     def dark_horizontal(x,y,w):
@@ -2425,6 +2463,7 @@ def find_gifts(raw,sw,sh):
         region='Справа' if (x+r)//2>=sw//2 else 'Слева вверху' if y<sh//2 else 'Слева внизу'
         if shelf is not None and shelf-3<=x and r<=shelf+595 and sy-3<=y<sy+638:
             region='Полка'
+        if trade is not None:region='Предложение игрока'
         keys.append((k,52,16,bits,region,x,y))
     return tuple(keys) or None
 
@@ -2560,7 +2599,7 @@ def scan_worker():
                     if len(location)>=3:
                         # Keep samples even when OCR returns a plausible but wrong number.
                         rows='.'.join(format(row,'x') for row in counter_rows(bits,w))
-                        scan_log('Цифры v3.8 • маска %s@%s,%s: %s'%(k,location[1],location[2],rows))
+                        scan_log('Цифры v3.9 • маска %s@%s,%s: %s'%(k,location[1],location[2],rows))
                     label=bag_counter(bits,w) if k==4 and location else bits
                     count,clean=local_quantity(label,w)
                     if clean is None:
@@ -2796,10 +2835,11 @@ def poll_scan():
                 assist.set('Состав изменился • пересчёт')
             else:assist.set('Проверяю стопки…')
             return
+        if not keys and side==FULL and trade_visible:return assist.set('Обмен • внизу нет видимых подарков')
         if not keys:return assist.set('Авто • открой инвентарь или обмен' if reader_auto else 'Нет видимых стопок' if side==FULL else side+' • не вижу все стопки')
         if time.monotonic()-scan_time>.5:
             scan_time=float('inf')
-            scan_log('Цифры v3.8 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
+            scan_log('Цифры v3.9 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
             scan_jobs.put((scan_token,keys))
             assist.set(side+' • читаю стопки ('+str(len(keys))+')')
         while not scan_answers.empty():
@@ -2872,7 +2912,7 @@ def render_scan(*_):
     regions.delete('all')
     regions.create_rectangle(0,0,33,20,outline=T['text3'])
     for name,rect in [('Слева вверху',(3,3,15,9)),('Слева внизу',(3,11,15,17)),('Справа',(17,3,30,17))]:
-        regions.create_rectangle(*rect,fill=blue if name in screen_quotes or ('Полка' in screen_quotes and name.startswith('Слева')) else T['line'],outline='')
+        regions.create_rectangle(*rect,fill=blue if name in screen_quotes or (name=='Слева внизу' and 'Предложение игрока' in screen_quotes) or ('Полка' in screen_quotes and name.startswith('Слева')) else T['line'],outline='')
     scan_summary.config(text=assist.get() or ('Автопоиск подарков' if auto_reader.get() else 'Поиск подарков'))
 assist.trace_add('write',render_scan)
 render_scan()
