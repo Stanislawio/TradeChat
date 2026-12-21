@@ -962,14 +962,17 @@ def squad_step():
     now=time.monotonic()
     try:chat=chat_open()
     except Exception:chat=False
+    opened=chat and not chat_seen
     if chat!=chat_seen:
         chat_seen=chat
         log_event('Чат открыт' if chat else 'Чат закрыт')
-    # The chat window itself is the main sign; history rows are a fallback
-    # when the chat frame is not recognized.
-    if chat or history_rows:
-        if history_since is None or now-history_last>1.0:history_since=now
-        history_last=now
+    # The 2 s "old entries" window starts only on a real opening of the chat window.
+    # Coming back to the game with the chat still open is not an opening: rows that
+    # appeared meanwhile are new. History rows alone are a fallback for when the
+    # chat frame is not recognized.
+    if opened:history_since=now
+    elif history_rows and not chat and (history_since is None or now-history_last>1.0):history_since=now
+    if chat or history_rows:history_last=now
     old=[item for item in found if item[2] and now-history_since<=HISTORY_BURST]
     for kind,*_ in old:log_event('Пропущено • '+labels[kind]+' • старая запись в чате')
     found=[item for item in found if item not in old]
