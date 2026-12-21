@@ -2366,6 +2366,23 @@ def find_gifts(raw,sw,sh):
         x=x+(length-74*cols)//2
         for rows in range(1,cols+1):
             candidates[x,bottom+1-76*rows,cols,rows]=1
+    # Personal storage is a single 8-column grid beside the inventory.
+    # Locate its outer rails even on slightly cropped desktops.
+    shelf=None
+    sy=sh//2-320
+    if sy>=0 and sy+638<=sh:
+        for sx in range(max(0,sw//2-625),min(sw-592,sw//2-600)):
+            def rail(x):
+                return sum(v<16 for v in channel[(sy+4)*sw+x:(sy+632)*sw+x:sw*4])>=120
+            if rail(sx) and rail(sx+592) and sum(v<16 for v in channel[(sy+4)*sw+sx+5:(sy+632)*sw+sx+5:sw*4])<80:
+                shelf=sx
+                break
+    if shelf is not None:
+        for j in range(8):
+            for i in range(8):
+                for cols,rows in ((1,1),(2,1),(2,2)):
+                    if i+cols<=8:
+                        candidates[shelf+74*i,sy+76*j,cols,rows]=3 if j+rows>8 else 2
     # Additional anchors for familiar screens when bars are dim.
     for x,y,n in ((-637,-349,3),(-637,58,3),(67,-320,8)):
         for j in range(n):
@@ -2406,6 +2423,8 @@ def find_gifts(raw,sw,sh):
     keys=[]
     for x,y,r,b,k,bits in sorted(found,key=lambda item:(item[1],item[0])):
         region='Справа' if (x+r)//2>=sw//2 else 'Слева вверху' if y<sh//2 else 'Слева внизу'
+        if shelf is not None and shelf-3<=x and r<=shelf+595 and sy-3<=y<sy+638:
+            region='Полка'
         keys.append((k,52,16,bits,region,x,y))
     return tuple(keys) or None
 
@@ -2853,7 +2872,7 @@ def render_scan(*_):
     regions.delete('all')
     regions.create_rectangle(0,0,33,20,outline=T['text3'])
     for name,rect in [('Слева вверху',(3,3,15,9)),('Слева внизу',(3,11,15,17)),('Справа',(17,3,30,17))]:
-        regions.create_rectangle(*rect,fill=blue if name in screen_quotes else T['line'],outline='')
+        regions.create_rectangle(*rect,fill=blue if name in screen_quotes or ('Полка' in screen_quotes and name.startswith('Слева')) else T['line'],outline='')
     scan_summary.config(text=assist.get() or ('Автопоиск подарков' if auto_reader.get() else 'Поиск подарков'))
 assist.trace_add('write',render_scan)
 render_scan()
