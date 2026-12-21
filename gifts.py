@@ -1001,8 +1001,11 @@ def signature(row,kind,match_x):
         nick={i for i in full if round(58*unit)<=i%width<x}
     else:
         nick={i for i in full if i%width>=edge}
-    return (full,
-            sample(round(324*unit),row-round(31*unit),round(42*unit),round(17*unit)),nick)
+    # Store points relative to the matched phrase, so the same message
+    # shown with a horizontal shift (e.g. in the chat history) still compares as equal.
+    def rel(points):return {(i//width)*8192+(i%width-x+4096) for i in points}
+    return (rel(full),
+            sample(round(324*unit),row-round(31*unit),round(42*unit),round(17*unit)),rel(nick))
 
 def alike(a,b,minimum):
     if not a or not b:return not a and not b
@@ -1042,21 +1045,67 @@ def history_cross(row):
                     if edges<=radius-1:return True
     return False
 
-def fresh(kind,row,match_x):
+def fresh(kind,row,match_x,history=False):
+    # Returns the event signature for a new event, otherwise None.
+    # A record remembers whether the event was only seen as an old chat entry
+    # (quiet=True): if it later shows up as a normal notification, it is reported.
     now=time.monotonic()
-    if not any(abs(row-old)<=3 for old in candidates.get(kind,())):return False
+    if not any(abs(row-old)<=3 for old in candidates.get(kind,())):return None
     sig=signature(row,kind,match_x)
     records=recent[kind]
-    records[:]=[(t,s) for t,s in records if now-t<600]
-    for i,(_,s) in enumerate(records):
+    records[:]=[r for r in records if now-r[0]<600]
+    for i,(_,s,quiet) in enumerate(records):
         if same_event(s,sig):
-            records[i]=(now,s)
-            return False
-    if foreground()!=bound:return False
-    records.append((now,sig))
+            if quiet and not history and foreground()==bound:
+                records[i]=(now,s,False)
+                return s
+            records[i]=(now,s,quiet)
+            return None
+    if foreground()!=bound:return None
+    records.append((now,sig,history))
     del records[:-48]
-    return True
+    return sig
+def mark_reported(kind,sig):
+    records=recent[kind]
+    for i,(t,s,_) in enumerate(records):
+        if s is sig:records[i]=(t,s,False)
 
+history_since=None
+history_last=0
+HISTORY_BURST=2.0
+# Open chat, measured for 1440x1200 (bottom-left corner): tab bar y=883-914,
+# tab captions x=36-385 y=895-908, message input x=25-460 y=1161-1190.
+# The window is anchored to the bottom-left, so coordinates are scaled by height.
+# These are estimates from screenshots, so every edge is searched in a +-8 px window.
+def chat_open():
+    sw,sh=root.winfo_screenwidth(),root.winfo_screenheight()
+    u=sh/1200
+    def X(v):return min(sw,round(v*u))
+    def Y(v):return max(0,min(sh,sh-round((1200-v)*u)))
+    def edge(x0,x1,y):
+        # A long straight horizontal edge, like a frame border, near row y.
+        left,width=X(x0),X(x1)-X(x0)
+        top=Y(y-8)
+        h=Y(y+8)-top
+        if width<20 or h<4:return False
+        g=pixels((left,top,width,h))[1::4]
+        for r in range(2,h):
+            row=g[r*width:(r+1)*width]
+            prev=g[(r-2)*width:(r-1)*width]
+            if sum(abs(a-b)>=22 for a,b in zip(row,prev))>=.75*width:return True
+        return False
+    def captions():
+        left,top=X(36),Y(895)
+        width,h=X(385)-left,Y(908)-top
+        if width<20 or h<4:return False
+        raw=pixels((left,top,width,h))
+        area=width*h
+        text=len(mask(raw))
+        # Light captions on a dark bar, not bright scenery behind a closed chat.
+        return .03*area<=text<=.35*area and sum(raw[1::4])/area<110
+    if not (edge(25,460,1161) and edge(25,460,1190)):return False
+    return captions() or edge(5,460,883) or edge(5,460,914)
+chat_seen=False
 def squad_step():
     global pending_kind,pending_until
     if learning or not watch.get() or updating or not bound or foreground()!=bound:
@@ -1082,9 +1131,11 @@ def squad_step():
                     win.mouse_event(4,0,0,0,0)
                     hint.set('Нажата кнопка • проверь вступление')
         return
+    global history_since,history_last,chat_seen
     found=[]
     visible=0
     summary=[]
+    history_rows=False
     for k,short in zip(kinds,('Заявки','Пригл.','Межфр.')):
         if k not in refs:
             summary.append(short+' —')
@@ -1096,16 +1147,41 @@ def squad_step():
         summary.append(short+' '+str(len(rows)))
         visible+=len(rows)
         for row,x,score in rows:
-            if fresh(k,row,x):found.append((k,score,history_cross(row),row,x))
+            history=history_cross(row)
+            history_rows=history_rows or history
+            sig=fresh(k,row,x,history)
+            if sig is not None:found.append((k,score,history,row,x,sig))
         candidates[k]=[row for row,x,score in rows]
     scan_status.set('  ·  '.join(summary))
+    # Opening the chat shows old entries all at once. Only entries that appear in the
+    # first seconds after the history became visible are treated as old; a new entry
+    # that arrives later while the chat stays open is still reported.
+    now=time.monotonic()
+    try:chat=chat_open()
+    except Exception:chat=False
+    opened=chat and not chat_seen
+    if chat!=chat_seen:
+        chat_seen=chat
+        log_event('Чат открыт' if chat else 'Чат закрыт')
+    # The 2 s "old entries" window starts only on a real opening of the chat window.
+    # Coming back to the game with the chat still open is not an opening: rows that
+    # appeared meanwhile are new. History rows alone are a fallback for when the
+    # chat frame is not recognized.
+    if opened:history_since=now
+    elif history_rows and not chat and (history_since is None or now-history_last>1.0):history_since=now
+    if chat or history_rows:history_last=now
+    old=[item for item in found if item[2] and now-history_since<=HISTORY_BURST]
+    for kind,*_ in old:log_event('Пропущено • '+labels[kind]+' • старая запись в чате')
+    found=[item for item in found if item not in old]
+    for kind,*_,sig in found:mark_reported(kind,sig)
+    found=[item[:5] for item in found]
     if not found:return
     if auto_pause.get() and (task is not None or resume_job):
         pause_for_trade()
         if any(item[2] for item in found):cancel_resume()
     pending_kind=found[0][0]
     for kind,score,history,row,x in found:
-        suffix=' • из истории чата' if history else ''
+        suffix=' • новое в чате' if history else ''
         log_event('Распознано • '+labels[kind]+' • '+str(round(score*100))+'%'+suffix)
         event_notice(kind,row,x,labels[kind]+suffix)
     text=labels[pending_kind] if len(found)==1 else 'Новых событий: '+str(len(found))
