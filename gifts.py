@@ -2480,6 +2480,10 @@ def scan_worker():
                 started,text=time.monotonic(),None
                 sample=None
                 try:
+                    if len(location)>=3:
+                        # Keep samples even when OCR returns a plausible but wrong number.
+                        rows='.'.join(format(row,'x') for row in counter_rows(bits,w))
+                        scan_log('Цифры v3.1 • маска %s@%s,%s: %s'%(k,location[1],location[2],rows))
                     count,clean=local_quantity(bits,w)
                     if count is not None:
                         text='шаблоны'
@@ -2497,8 +2501,6 @@ def scan_worker():
                 except Exception as exc:
                     if token!=scan_token:break
                     detail=''
-                    if location:
-                        scan_log('Цифры v3 • маска %s: %s'%(k,'.'.join(format(row,'x') for row in counter_rows(bits,w))))
                     if sample and location:
                         if clean!=bits:sample=list(quantity_images(bits,w,h))[-1]
                         path=file.with_name('count_error_%d.png'%k)
@@ -2707,7 +2709,7 @@ def poll_scan():
         if time.monotonic()-scan_time>.5:
             scan_time=float('inf')
             scan_jobs.put((scan_token,keys))
-            scan_log('Цифры v3 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
+            scan_log('Цифры v3.1 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
             assist.set(side+' • читаю стопки ('+str(len(keys))+')')
         while not scan_answers.empty():
             token,q=scan_answers.get()
