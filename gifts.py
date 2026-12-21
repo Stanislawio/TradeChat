@@ -2382,8 +2382,13 @@ def scan_worker():
             for k,w,h,bits,*location in keys:
                 if token!=scan_token:break
                 raw=b''.join(b'\xff'*4 if i in bits else b'\0'*4 for i in range(w*h))
-                try:count=parse_quantity(read_name(png(raw,w,h,4)))
-                except Exception:
+                started,text=time.monotonic(),None
+                try:
+                    text=read_name(png(raw,w,h,4))
+                    count=parse_quantity(text)
+                    scan_log('OCR %s: «%s» → %d за %.1f с'%(k,text,count,time.monotonic()-started))
+                except Exception as exc:
+                    scan_log('OCR %s: не прочитано «%s» (%s) за %.1f с'%(k,text or '',type(exc).__name__,time.monotonic()-started))
                     if not location:raise
                     groups[location[0]]=None
                     continue
@@ -2507,8 +2512,24 @@ def same_stacks(a,b):
                 if abs(u-v)>3:return False  # position on screen
             elif u!=v:return False  # kind of gift, label size, screen area
     return True
+def stacks_diff(a,b):
+    # Short reason for events.log: what made the stacks look different.
+    if a is None or b is None:return 'стопок: %d → %d'%(len(a or ()),len(b or ()))
+    if len(a)!=len(b):return 'стопок: %d → %d'%(len(a),len(b))
+    for n,(x,y) in enumerate(zip(a,b),1):
+        if x[0]!=y[0]:return 'стопка %d: вид %s → %s'%(n,x[0],y[0])
+        if len(x)>6 and (abs(x[5]-y[5])>3 or abs(x[6]-y[6])>3):return 'стопка %d: место %d,%d → %d,%d'%(n,x[5],x[6],y[5],y[6])
+        if len(x)>4 and x[4]!=y[4]:return 'стопка %d: область %s → %s'%(n,x[4],y[4])
+        u,v=x[3],y[3]
+        if not alike(u,v,.94):return 'стопка %d: надпись %d%% похожа (%d → %d точек)'%(n,round(200*len(u&v)/max(1,len(u)+len(v))),len(u),len(v))
+    return 'мелкие отличия'
+def scan_log(text):
+    try:
+        with eventfile.open('a',encoding='utf8') as out:out.write(time.strftime('%d.%m %H:%M:%S ')+'Поиск • '+text+'\n')
+    except OSError:pass
+change_streak=0
 def poll_scan():
-    global scan_key,scan_result,scan_time,last_copy,reader_timer
+    global scan_key,scan_result,scan_time,last_copy,reader_timer,change_streak
     if not scanning:return
     try:
         if reader_auto and not reader_ready():return stop_scan()
@@ -2526,6 +2547,14 @@ def poll_scan():
         keys=read_slots()
         if foreground()!=reader_target:return
         if same_stacks(keys,scan_key):keys=scan_key
+        if keys==scan_key:change_streak=0
+        elif scan_key is not None:
+            # A real change stays: wait for 3 polls in a row (about 1.5 s) before restarting,
+            # so a single unstable frame does not throw away the reading in progress.
+            change_streak+=1
+            if change_streak<3:return
+            scan_log('состав изменён • '+stacks_diff(scan_key,keys))
+            change_streak=0
         if keys==scan_key and scan_result:
             assist.set(quote_line(scan_result))
         if keys!=scan_key:
@@ -2542,6 +2571,7 @@ def poll_scan():
         if time.monotonic()-scan_time>.5:
             scan_time=float('inf')
             scan_jobs.put((scan_token,keys))
+            scan_log('читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
             assist.set(side+' • читаю стопки ('+str(len(keys))+')')
         while not scan_answers.empty():
             token,q=scan_answers.get()
