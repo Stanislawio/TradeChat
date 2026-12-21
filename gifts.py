@@ -313,8 +313,9 @@ def tick():
         previous=down
         bind=117 in new
         start=118 in new
-        if new & {121,27} and (accept.get() or learning or pending_until):
+        if new & {121,27} and (accept.get() or accept_req.get() or learning or pending_until):
             accept.set(False)
+            accept_req.set(False)
             cancel_squad()
             hint.set('Автопринятие остановлено')
         if task is not None:
@@ -325,7 +326,7 @@ def tick():
             elif time.monotonic()>=due:
                 wait=next(task)
                 due=time.monotonic()+wait/1000
-        elif bind and (panel.winfo_manager() or squad.winfo_manager() or learning):
+        elif bind and (watch.get() or panel.winfo_manager() or squad.winfo_manager() or learning):
             bind_game()
             if bound and bound==foreground():
                 hint.set('Игра привязана')
@@ -343,7 +344,7 @@ if sys.platform=='win32':
     root.protocol('WM_DELETE_WINDOW',lambda:(stop(''),root.destroy()))
 from tkinter import filedialog,messagebox
 import tempfile,zipfile
-VERSION='1.4.0'
+VERSION='1.5.0'
 script=Path(__file__).resolve()
 backup=script.with_name('gifts.previous.py')
 def checked(data):
@@ -479,6 +480,25 @@ def mask(raw):
 def match(ref):
     x,y,w,h=ref['box']
     if ref['screen']!=[root.winfo_screenwidth(),root.winfo_screenheight()]:return False
+    if any(ref is refs.get(k) for k in ('confirm','request','request_confirm')):
+        margin=min(140,x,ref['screen'][0]-x-w)
+        stride=w+2*margin
+        now=mask(pixels((x-margin,y,stride,h)))
+        rows=[0]*h
+        target=[0]*h
+        for i in now:rows[i//stride]|=1<<(i%stride)
+        for i in ref['points']:target[i//w]|=1<<(i%w)
+        size=len(ref['points'])
+        if size<35:return False
+        limit=(1<<w)-1
+        for offset in range(2*margin+1):
+            common=count=0
+            for row,t in zip(rows,target):
+                line=(row>>offset)&limit
+                common+=(line&t).bit_count()
+                count+=line.bit_count()
+            if 2*common>=.85*(count+size):return True
+        return False
     now=mask(pixels((x,y,w,h)))
     old=set(ref['points'])
     return len(old)>=35 and 2*len(old & now)>=.85*(len(old)+len(now))
@@ -487,6 +507,25 @@ refsfile=file.with_name('squad.json')
 refs=read(refsfile)
 watch=tk.BooleanVar()
 accept=tk.BooleanVar()
+accept_req=tk.BooleanVar()
+pending_kind='invite'
+kinds=('request','invite')
+labels={'request':'Заявка в твой отряд','invite':'Тебя приглашают в отряд'}
+history={k:[0,0,False] for k in kinds}
+def allow(k):return accept_req if k=='request' else accept
+def alert(text):
+    banner.config(text=text+'  ×')
+    banner.grid()
+    banner.lift()
+    if sys.platform=='win32':
+        import winsound
+        try:
+            winsound.PlaySound('SystemExclamation',winsound.SND_ALIAS|winsound.SND_ASYNC)
+            return
+        except RuntimeError:pass
+    root.bell()
+banner=put(tk.Button(text='',font=bold,bg='#ffce72',fg='#141619',command=lambda:banner.grid_remove()),9,0,3)
+banner.grid_remove()
 hint=tk.StringVar(value='В игре нажми F6 для привязки')
 learning=None
 def learn(kind):
@@ -494,11 +533,14 @@ def learn(kind):
     stop('Настройка отряда')
     watch.set(False)
     accept.set(False)
+    accept_req.set(False)
     learning=kind
     hint.set('Когда видишь нужный текст, нажми F6 в игре. Esc — отмена')
 def freeze():
     global learning
     kind,learning=learning,None
+    request=kind.startswith('request')
+    if kind=='request_confirm':kind='confirm'
     w,h=root.winfo_screenwidth(),root.winfo_screenheight()
     raw=pixels((0,0,w,h))
     rgb=bytearray(w*h*3)
@@ -513,10 +555,14 @@ def freeze():
     canvas.photo=photo
     canvas.create_image(0,0,image=photo,anchor='nw')
     box=canvas.create_rectangle(0,0,0,0,outline='cyan',width=2)
-    prompt='Обведи фразу «Новое приглашение в отряд» без ника' if kind=='invite' else ('Обведи текст кнопки принятия' if kind=='button' else 'Обведи текст о вступлении в отряд без ника')
+    prompt='Обведи фразу «Новое приглашение в отряд» без ника' if kind=='invite' else ('Обведи текст кнопки принятия' if kind=='button' else '1/2  Обведи «Новое приглашение в отряд» в центре без ника')
+    if request:
+        prompt='Обведи «хочет вступить в ваш отряд» без ника '+('в центре окна' if kind=='confirm' else 'в нижнем уведомлении')
     tip=canvas.create_text(w//2,42,text=prompt+'   •   Esc — отмена',fill='yellow',font=('Arial',15,'bold'))
     start=[0,0]
+    staged={}
     def finish(e):
+        nonlocal kind
         x,r=sorted((start[0],e.x))
         y,b=sorted((start[1],e.y))
         if not (0<=x<r<=w and 0<=y<b<=h and r-x<=700 and b-y<=100):
@@ -526,8 +572,18 @@ def freeze():
         if len(points)<35 or len(points)>.55*(b-y)*(r-x):
             canvas.itemconfig(tip,text='Выдели светлый текст на тёмном фоне')
             return
-        refs[kind]=dict(screen=[w,h],box=[x,y,r-x,b-y],points=sorted(points))
-        replace(refsfile,json.dumps(refs).encode())
+        staged[kind]=dict(screen=[w,h],box=[x,y,r-x,b-y],points=sorted(points))
+        if kind=='confirm':
+            kind='button'
+            canvas.itemconfig(tip,text='2/2  Обведи надпись «Подтвердить» на левой кнопке • Esc — отмена')
+            canvas.coords(box,0,0,0,0)
+            return
+        if kind=='button' and (r>=w//2 or y<staged['confirm']['box'][1]):
+            canvas.itemconfig(tip,text='Выдели «Подтвердить» слева под приглашением')
+            return
+        saved_refs={('request_'+k if request and k!='request' else k):v for k,v in staged.items()}
+        replace(refsfile,json.dumps({**refs,**saved_refs}).encode())
+        refs.update(saved_refs)
         top.destroy()
         hint.set('Образец сохранён. Включи уведомления.')
     canvas.bind('<Button-1>',lambda e:start.__setitem__(slice(None),[e.x,e.y]))
@@ -548,24 +604,26 @@ def cancel_squad():
 
 def configure_squad():
     cancel_squad()
-    if watch.get() and 'invite' not in refs:
+    if watch.get() and not any(k in refs for k in kinds):
         watch.set(False)
-        hint.set('Сначала настрой образец приглашения')
+        hint.set('Сначала настрой текст заявки или приглашения')
     elif watch.get():
-        hint.set('Жду приглашение' if bound else 'Перейди в игру и нажми F6')
+        hint.set('Слежу: '+', '.join(labels[k] for k in kinds if k in refs) if bound else 'Перейди в игру и нажми F6')
     else:hint.set('Оповещения отключены')
-    if not watch.get():accept.set(False)
+    if not watch.get():
+        for k in kinds:allow(k).set(False)
 
-def configure_accept():
+def configure_accept(k):
     cancel_squad()
-    if accept.get():
-        if not all(k in refs for k in ('invite','confirm','button')):
-            accept.set(False)
-            hint.set('Нужны все три образца')
+    if allow(k).get():
+        prefix='request_' if k=='request' else ''
+        if not all(i in refs for i in (k,prefix+'confirm',prefix+'button')):
+            allow(k).set(False)
+            hint.set('Настрой текст и окно для этого типа')
             return
         watch.set(True)
         configure_squad()
-    else:hint.set('Автопринятие выключено')
+    else:hint.set('Автоприём выключен для этого типа')
 
 def tap_y():
     held.add(89)
@@ -573,16 +631,17 @@ def tap_y():
     root.after(70,lambda:release(89) if 89 in held else None)
 
 def squad_step():
-    global seen,hits,misses,pending_until
+    global pending_kind,pending_until
     if not watch.get() or updating or not bound or foreground()!=bound:
         cancel_pending()
         return
     if pending_until:
+        prefix="request_" if pending_kind=="request" else ""
         if time.monotonic()>pending_until:
             cancel_pending()
             hint.set('Подтверждение не найдено • проверь вручную')
-        elif accept.get() and match(refs['confirm']) and match(refs['button']):
-            x,y,w,h=refs['button']['box']
+        elif allow(pending_kind).get() and match(refs[prefix+'confirm']) and match(refs[prefix+'button']):
+            x,y,w,h=refs[prefix+'button']['box']
             cancel_pending()
             if foreground()==bound and win.SetCursorPos(x+w//2,y+h//2):
                 pos=(ctypes.c_long*2)()
@@ -591,26 +650,32 @@ def squad_step():
                     win.mouse_event(4,0,0,0,0)
                     hint.set('Нажата кнопка • проверь вступление')
         return
-    if not match(refs['invite']):
-        misses+=1
-        hits=0
-        if misses>=4:seen=False
-        return
-    misses=0
-    hits+=1
-    if seen or hits<2:return
-    seen=True
-    hint.set('Новое приглашение в отряд!')
-    root.bell()
-    if accept.get():
+    found=[]
+    for k in kinds:
+        if k not in refs:continue
+        h,m,latched=history[k]
+        if match(refs[k]):
+            h,m=h+1,0
+            if h>=2 and not latched:
+                found.append(k)
+                latched=True
+        else:
+            h,m=0,m+1
+            if m>=4:latched=False
+        history[k]=[h,m,latched]
+    if not found:return
+    pending_kind=found[0]
+    hint.set(labels[pending_kind])
+    alert(labels[pending_kind])
+    if len(found)==1 and allow(pending_kind).get():
         if task is not None and note.get().startswith('Локация'):
             stop('Авточат остановлен • приглашение')
         if task is not None or any(win.GetAsyncKeyState(k)&32768 for k in (17,18,16,89,1)):
-            hint.set('Приглашение • ввод занят, прими вручную')
+            hint.set('Отряд • ввод занят, прими вручную')
         elif foreground()==bound:
             pending_until=time.monotonic()+4
             tap_y()
-            hint.set('Приглашение • жду подтверждение')
+            hint.set('Отряд • жду подтверждение')
 
 def cancel_pending():
     global pending_until,hits
@@ -629,12 +694,15 @@ def toggle_squad():
     else:squad.grid(row=15,column=0,columnspan=3,sticky='ew')
 put(tk.Button(text='Отряд  ▾',command=toggle_squad,bg='#293747'),14,0,3)
 squad=tk.Frame(root)
-for i,(label,var,cmd) in enumerate([('Уведомления',watch,configure_squad),('Автопринятие',accept,configure_accept)]):
-    tk.Checkbutton(squad,text=label,variable=var,command=cmd,selectcolor='#22312e').grid(row=0,column=i)
-    squad.columnconfigure(i,weight=1)
-for i,(label,kind) in enumerate([('1. Текст приглашения','invite'),('2. Текст подтверждения','confirm'),('3. Кнопка принятия','button')]):
-    tk.Button(squad,text=label,command=lambda k=kind:learn(k),bg='#293747').grid(row=i+1,column=0,columnspan=2,sticky='ew',pady=1)
-tk.Label(squad,textvariable=hint,wraplength=260,fg=mint).grid(row=4,column=0,columnspan=2)
+tk.Checkbutton(squad,text='Уведомления',variable=watch,command=configure_squad,selectcolor='#22312e').grid(row=0,column=0)
+tk.Button(squad,text='Проверить звук',command=lambda:alert('Проверка звука'),bg='#293747').grid(row=0,column=1)
+for j,k in enumerate(kinds):
+    squad.columnconfigure(j,weight=1)
+    tk.Label(squad,text=['Заявки','Приглашения'][j],fg=blue).grid(row=1,column=j)
+    for i,(label,kind) in enumerate([('1. Текст',k),('2. Окно','request_confirm' if j==0 else 'confirm')]):
+        tk.Button(squad,text=label,command=lambda k=kind:learn(k),bg='#293747').grid(row=i+2,column=j,sticky='ew',padx=1,pady=1)
+    tk.Checkbutton(squad,text='Автоприём',variable=allow(k),command=lambda k=k:configure_accept(k),selectcolor='#22312e').grid(row=4,column=j)
+tk.Label(squad,textvariable=hint,wraplength=260,fg=mint).grid(row=5,column=0,columnspan=2)
 
 if sys.platform=='win32':
     root.protocol('WM_DELETE_WINDOW',lambda:(cancel_squad(),stop(''),root.destroy()))
