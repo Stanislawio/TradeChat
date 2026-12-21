@@ -203,6 +203,7 @@ def calc(*_):
         q=[int(v.get() or '0') for v in counts]
         if min(q)<0:raise ValueError
     except ValueError:
+        if globals().get('scanning'):stop_scan()
         exchange_details([0]*5,[0]*5,0)
         estimate.config(text='—')
         badge.config(text='—')
@@ -246,14 +247,20 @@ def clear():
     fields[0].select_range(0,'end')
 
 def output(voice=False):
+    global last_copy
     if change_streak:return assist.set("Дождись проверки стопок")
     n=single_preview()
-    if n is None:n=calc()
+    from_scan=n is not None
+    if n is None:
+        if scanning and not has_input():
+            return status.set('Сначала выбери область в «В расчёт»' if len(screen_quotes)>1 else 'Нет готовой оценки')
+        n=calc()
     if n is None:return
     if voice:speak(n)
     else:
         root.clipboard_clear()
         root.clipboard_append(str(n))
+        last_copy=str(n) if from_scan else None
         status.set('Сумма скопирована')
 
 def put(w,r,c=0,span=1):
@@ -2366,10 +2373,11 @@ def find_gifts(raw,sw,sh):
                 for cols,rows in ((1,1),(2,1),(2,2)):
                     if i+cols<=8 and j+rows<=n:
                         candidates[sw//2+x+74*i,sh//2+y+76*j,cols,rows]=2
-    # The inventory shows eight full rows plus 30 px. A 2x2 gift
-    # beginning on row eight has no visible bottom bar.
-    for i in range(7):
-        candidates[sw//2+67+74*i,sh//2-320+7*76,2,2]=3
+    # The last full row can start a 2x2 tile whose bottom bar is clipped.
+    # Both trade panels and the inventory still show the label and upper icon.
+    for x,y in ((67,212),(-637,-197),(-637,210)):
+        for i in range(7):
+            candidates[sw//2+x+74*i,sh//2+y,2,2]=3
     def dark_vertical(x,y,h):
         return any(sum(v<16 for v in channel[(y+4)*sw+x+d:(y+h-3)*sw+x+d:sw])>.72*(h-7) for d in (0,-1,1) if 0<=x+d<sw)
     def dark_horizontal(x,y,w):
@@ -2533,7 +2541,7 @@ def scan_worker():
                     if len(location)>=3:
                         # Keep samples even when OCR returns a plausible but wrong number.
                         rows='.'.join(format(row,'x') for row in counter_rows(bits,w))
-                        scan_log('Цифры v3.7 • маска %s@%s,%s: %s'%(k,location[1],location[2],rows))
+                        scan_log('Цифры v3.8 • маска %s@%s,%s: %s'%(k,location[1],location[2],rows))
                     label=bag_counter(bits,w) if k==4 and location else bits
                     count,clean=local_quantity(label,w)
                     if clean is None:
@@ -2772,13 +2780,15 @@ def poll_scan():
         if not keys:return assist.set('Авто • открой инвентарь или обмен' if reader_auto else 'Нет видимых стопок' if side==FULL else side+' • не вижу все стопки')
         if time.monotonic()-scan_time>.5:
             scan_time=float('inf')
+            scan_log('Цифры v3.8 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
             scan_jobs.put((scan_token,keys))
-            scan_log('Цифры v3.7 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
             assist.set(side+' • читаю стопки ('+str(len(keys))+')')
         while not scan_answers.empty():
             token,q=scan_answers.get()
             if token!=scan_token:continue
             if isinstance(q,dict):
+                screen_quotes.clear()
+                screen_quotes.errors.clear()
                 screen_quotes.update(q)
                 screen_quotes.errors.update(getattr(q,"errors",{}))
                 show_preview()
