@@ -43,6 +43,61 @@ status=tk.StringVar()
 fields=[]
 buttons={}
 photos=[]
+import sqlite3,datetime
+from tkinter import messagebox
+prefs_path=file.with_name('view.json')
+prefs=read(prefs_path)
+def save_view():
+    replace(prefs_path,json.dumps(prefs).encode())
+def option(key,default=False):
+    var=tk.BooleanVar(value=prefs.get(key,default))
+    def change(*_):
+        prefs[key]=var.get()
+        save_view()
+    var.trace_add('write',change)
+    return var
+auction=tk.BooleanVar()
+def net(n,fee):
+    return n*95//100 if fee else n
+def money(n):
+    return f'{n:,} ₽'.replace(',',' ')
+def today():
+    return datetime.date.today().isoformat()
+db=sqlite3.connect(file.with_name('trades.sqlite3'),isolation_level=None)
+db.execute('CREATE TABLE IF NOT EXISTS deals(id INTEGER PRIMARY KEY, stamp TEXT, side TEXT, fee INTEGER, items TEXT, amount INTEGER, profit INTEGER)')
+db.execute('CREATE TABLE IF NOT EXISTS reports(day TEXT PRIMARY KEY)')
+def inventory():
+    stock=[[0,0] for _ in names]
+    for side,items in db.execute('SELECT side,items FROM deals ORDER BY id'):
+        for s,(q,cost,price) in zip(stock,json.loads(items)):
+            sign=1 if side=='buy' else -1
+            s[0]+=sign*q
+            s[1]+=sign*cost
+    return stock
+def profit(day=None):
+    return db.execute('SELECT coalesce(sum(profit),0) FROM deals'+(' WHERE substr(stamp,1,10)=?' if day else ''),(day,) if day else ()).fetchone()[0]
+def record():
+    n=calc()
+    if n is None:return
+    q=[int(v.get() or 0) for v in counts]
+    if not sum(q):return status.set('Введи количество')
+    if n>10**15:return status.set('Слишком большая сумма')
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        items=[]
+        for name,qty,p,(units,cost) in zip(names,q,rates[mode],inventory()):
+            if mode=='sell' and qty>units:return status.set(f'{name} • на складе {units}')
+            basis=qty*p if mode=='buy' else (cost*qty+units//2)//units if units else 0
+            items.append([qty,basis,p])
+        gain=n-sum(i[1] for i in items) if mode=='sell' else 0
+        db.execute('INSERT INTO deals(stamp,side,fee,items,amount,profit) VALUES(?,?,?,?,?,?)',
+          (time.strftime('%Y-%m-%d %H:%M:%S'),mode,int(mode=='sell' and auction.get()),json.dumps(items),n,gain))
+        db.commit()
+    finally:
+        if db.in_transaction:db.rollback()
+    clear()
+    status.set('Записано • '+money(n) if mode=='buy' else 'Прибыль • '+money(gain))
+
 def calc(*_):
     if loading:return
     status.set('')
@@ -62,6 +117,9 @@ def calc(*_):
         total.set('Проверь числа')
         return
     n=sum(x*y for x,y in zip(p,q))
+    if mode=='sell' and auction.get():
+        status.set('Комиссия 5% • '+money(n-net(n,True)))
+        n=net(n,True)
     total.set(f'{n:,} ₽'.replace(',',' '))
     badge.config(text=f'{sum(q)} шт.')
     return n
@@ -73,11 +131,13 @@ def switch(key):
         return
     loading=True
     mode=key
+    if 'fee_button' in globals():
+        page('Обмен')
     for var,v in zip(prices,rates[key]):var.set(str(v))
     color=mint if key=='buy' else blue
     for k,b in buttons.items():
         b.config(bg=color if k==key else '#25313e',fg=bg if k==key else '#bccad8')
-    caption.config(text='К ОПЛАТЕ' if key=='buy' else 'К ПОЛУЧЕНИЮ')
+    caption.config(text='К ОПЛАТЕ' if key=='buy' else 'АУКЦИОН −5%' if auction.get() else 'К ПОЛУЧЕНИЮ')
     amount.config(fg=color)
     loading=False
     calc()
@@ -350,7 +410,9 @@ def tick():
         elif not down & {121,27} and start and not pending_until and not learning and panel.winfo_manager():
             begin()
     except StopIteration:stop('Остановлено')
-    except Exception as e:stop(str(e))
+    except Exception as e:
+        stop(str(e))
+        report_error('Авточат • '+type(e).__name__)
     root.after(10,tick)
 if sys.platform=='win32':
     win=ctypes.windll.user32
@@ -360,7 +422,7 @@ if sys.platform=='win32':
     root.protocol('WM_DELETE_WINDOW',lambda:(stop(''),root.destroy()))
 from tkinter import filedialog,messagebox
 import tempfile,zipfile
-VERSION='1.8.2'
+VERSION='2.0.0'
 script=Path(__file__).resolve()
 backup=script.with_name('gifts.previous.py')
 def checked(data):
@@ -463,7 +525,7 @@ if enabled.get() and sys.platform=='win32':
     except Exception as exc:
         print('Update skipped:',type(exc).__name__)
         status.set('Обновление недоступно')
-# Read only a local rectangle of the visible game. No images are uploaded.
+# Read only a local rectangle of the visible game. Optional Telegram photos are limited to the notification line.
 import struct,base64
 def pixels(box):
     x,y,w,h=box
@@ -563,8 +625,11 @@ def alert(text):
     if expiry:root.after_cancel(expiry)
     expiry=root.after(15000,banner.grid_remove)
     banner.config(text=time.strftime('%H:%M:%S  ')+text+'  ×',font=('Segoe UI',9,'bold'))
-    banner.grid()
-    banner.lift()
+    if 'bubble' in globals() and bubble.winfo_manager():
+        bubble.config(text='● Отряд',bg='#ffce72')
+    else:
+        banner.grid()
+        banner.lift()
     if sys.platform=='win32':
         import winsound
         try:
@@ -732,6 +797,7 @@ def alike(a,b,minimum):
 
 def same_event(a,b):
     if min(len(a[2]),len(b[2]))>=16 and not alike(a[2],b[2],.84):return False
+    if min(len(a[2]),len(b[2]))>=16 and min(len(a[1]),len(b[1]))>=16 and alike(a[2],b[2],.91) and alike(a[1],b[1],.95):return True
     return alike(a[0],b[0],.91) and (min(len(a[1]),len(b[1]))<16 or alike(a[1],b[1],.92))
 
 # The notification history has a small white close cross beside the clock.
@@ -817,15 +883,15 @@ def squad_step():
         summary.append(short+' '+str(len(rows)))
         visible+=len(rows)
         for row,x,score in rows:
-            if fresh(k,row,x):found.append((k,score,history_cross(row)))
+            if fresh(k,row,x):found.append((k,score,history_cross(row),row,x))
         candidates[k]=[row for row,x,score in rows]
     scan_status.set('  ·  '.join(summary))
     if not found:return
     pending_kind=found[0][0]
-    for kind,score,history in found:
+    for kind,score,history,row,x in found:
         suffix=' • из истории чата' if history else ''
         log_event('Распознано • '+labels[kind]+' • '+str(round(score*100))+'%'+suffix)
-        tg_send(labels[kind]+suffix)
+        event_notice(kind,row,x,labels[kind]+suffix)
     text=labels[pending_kind] if len(found)==1 else 'Новых событий: '+str(len(found))
     hint.set(text)
     alert(text)
@@ -856,6 +922,7 @@ def monitor():
     except Exception as exc:
         cancel_pending()
         candidates.clear()
+        report_error('Захват экрана')
         scan_status.set('Сбой захвата • повтор')
         hint.set('Сбой захвата, повторяю: '+str(exc)[:40])
     state=scan_status.get()
@@ -865,6 +932,7 @@ def monitor():
         else:state='Слежу'
     elif not watch.get() and not learning:state='выключено'
     squad_button.config(text='Отряд • '+state+' ▾')
+    live.config(text='Отряд • '+state,wraplength=165)
     root.after(220,monitor)
 def toggle_squad():
     if squad.winfo_manager():squad.grid_remove()
@@ -958,7 +1026,13 @@ def tg_worker():
             for attempt in range(3):
                 if gen!=tg_generation:break
                 try:
-                    tg_api(token,'sendMessage',{'chat_id':config['chat_id'],'text':text})
+                    if config.get('photo'):
+                        try:photo_api(token,config['chat_id'],text,config['photo'])
+                        except Exception:
+                            config.pop('photo',None)
+                            tg_api(token,'sendMessage',{'chat_id':config['chat_id'],'text':text})
+                            log_event('Снимок не отправлен • доставлен текст')
+                    else:tg_api(token,'sendMessage',{'chat_id':config['chat_id'],'text':text})
                     break
                 except (OSError,urllib.error.URLError) as err:
                     if attempt==2 or action!='send':raise
@@ -971,6 +1045,7 @@ def tg_worker():
                     tg_results.put((gen,f'Сбой сети • повтор через {delay} с',None))
                     time.sleep(delay)
             if gen!=tg_generation:continue
+            if config.get('report'):linked={'reported':config['report']}
             if action=='link':linked=config
             message='Отправлено в Telegram'
         except urllib.error.HTTPError as err:
@@ -986,7 +1061,9 @@ def tg_poll():
         if gen!=tg_generation:continue
         log_event(message)
         tg_status.set(time.strftime('%H:%M:%S ')+message)
-        if linked:
+        if linked and 'reported' in linked:
+            db.execute('INSERT OR IGNORE INTO reports VALUES(?)',(linked['reported'],))
+        elif linked:
             tg=linked
             tg_on.set(True)
             save_tg()
@@ -1056,6 +1133,287 @@ def telegram():
 
 put(tk.Button(text='Telegram',command=telegram,bg='#254968'),16)
 put(tk.Label(textvariable=tg_status,fg=blue,wraplength=140),16,1,2)
+def action(parent,title,fn):
+    b=tk.Button(parent,text=title,command=fn,bg='#293747',pady=5)
+    b.pack(fill='x',pady=2)
+    return b
+
+def overview(day):
+    buys,sales=db.execute("SELECT coalesce(sum(CASE WHEN side='buy' THEN amount END),0),coalesce(sum(CASE WHEN side='sell' THEN amount END),0) FROM deals WHERE substr(stamp,1,10)=?",(day,)).fetchone()
+    return f'{day}\nКуплено на {money(buys)}\nПолучено {money(sales)}\nПрибыль {money(profit(day))}'
+def send_summary():
+    if tg and tg_on.get():tg_send(overview(today()))
+    else:tg_status.set('Включи Telegram')
+def refresh_book():
+    for w in book.winfo_children():w.destroy()
+    tk.Label(book,text='ПРИБЫЛЬ ЗА СЕГОДНЯ',fg=blue).pack()
+    tk.Label(book,text=money(profit(today())),font=('Segoe UI',18,'bold'),fg=mint).pack()
+    tk.Label(book,text='За всё время   '+money(profit())).pack()
+    grid=tk.Frame(book,bg='#1c2b32',padx=6,pady=6)
+    grid.pack(fill='x',pady=6)
+    grid.columnconfigure(0,weight=1)
+    def line(i,values):
+        for j,val in enumerate(values):
+            tk.Label(grid,text=val,bg='#1c2b32',fg=blue if not i else mint if j==3 else 'white',pady=4).grid(row=i,column=j,padx=3,sticky='e' if j else 'w')
+    line(0,['Склад','Шт.','Средняя','Мин.'])
+    for i,(u,c) in enumerate(inventory()):
+        basis=(c+u-1)//u if u else rates['buy'][i]
+        line(i+1,[names[i],u,round(c/u) if u else '—',(basis*100+94)//95 if auction.get() else basis])
+    tk.Checkbutton(book,text='Аукцион • комиссия 5%',variable=auction,command=lambda:(calc(),refresh_book()),selectcolor='#22312e').pack()
+    tk.Label(book,fg=blue,wraplength=285,text='Мин. — цена за штуку без убытка. При пустом складе берётся цена скупки.').pack()
+    action(book,'История сделок',history)
+    action(book,'Отправить итог дня в Telegram',send_summary)
+def history():
+    w=tk.Toplevel(root)
+    w.title('TradeChat • История сделок')
+    w.attributes('-topmost',True)
+    w.config(bg=bg,padx=10,pady=10)
+    box=tk.Listbox(w,width=58,height=13,bg='#1c2b32',selectbackground='#36516a',exportselection=False)
+    bar=tk.Scrollbar(w,command=box.yview)
+    box.config(yscrollcommand=bar.set)
+    bar.pack(side='right',fill='y')
+    box.pack(fill='both',expand=True)
+    detail=tk.Label(w,justify='left',fg=blue)
+    detail.pack()
+    def show(*_):
+        if not box.curselection():return
+        items=rows[box.curselection()[0]][4]
+        detail.config(text='\n'.join(f'{name}   {q} × {money(p)}' for name,(q,c,p) in zip(names,json.loads(items)) if q))
+    box.bind('<<ListboxSelect>>',show)
+    def undo():
+        if rows and messagebox.askyesno('Отмена','Отменить последнюю сделку?\n'+box.get(0),parent=w):
+            db.execute('DELETE FROM deals WHERE id=? AND id=(SELECT max(id) FROM deals)',(rows[0][0],))
+            w.destroy()
+            refresh_book()
+            history()
+    rows=db.execute('SELECT * FROM deals ORDER BY id DESC').fetchall()
+    for _,stamp,side,fee,items,n,g in rows:
+        title='Скупка' if side=='buy' else 'Аукцион' if fee else 'Продажа'
+        box.insert('end',f'{stamp}   {title}   {money(n)}'+('   •   '+money(g) if side=='sell' else ''))
+    if rows:
+        box.selection_set(0)
+        show()
+        action(w,'Отменить последнюю сделку',undo)
+    else:detail.config(text='Пока нет сделок')
+
+# Keep existing calculator and macro controls in their original grid.
+groups={i:root.grid_slaves(row=i) for i in range(17)}
+panel.grid(row=11,column=0,columnspan=3,sticky='ew')
+squad.grid(row=15,column=0,columnspan=3,sticky='ew')
+groups[11]=[panel]
+groups[15]=[squad]
+book=put(tk.Frame(root),17,0,3)
+options=put(tk.Frame(root),18,0,3)
+deal=put(tk.Frame(root),19,0,3)
+deal.columnconfigure(1,weight=1)
+fee_button=tk.Checkbutton(deal,text='Аукцион 5%',variable=auction,command=lambda:(calc(),page('Обмен')),selectcolor='#22312e')
+fee_button.grid(row=0,column=0)
+tk.Button(deal,text='Записать сделку',command=record,bg=mint,fg=bg,pady=6).grid(row=0,column=1,sticky='ew')
+groups.update({17:[book],18:[options],19:[deal]})
+nav=put(tk.Frame(root),20,0,3)
+tools=put(tk.Frame(root),21,0,3)
+compact=option('compact')
+shots=option('shots')
+ocr=option('ocr',True)
+daily=option('daily')
+errors=option('errors')
+for text,var in [('Читать ники через Windows OCR',ocr),('Telegram • снимок строки с ником',shots),('Telegram • итоги за прошлый день',daily),('Telegram • ошибки программы',errors)]:
+    tk.Checkbutton(options,text=text,variable=var,selectcolor='#22312e').pack(anchor='w')
+tk.Label(options,text='Непрозрачность окна',fg=blue).pack()
+def opacity(v):
+    root.attributes('-alpha',float(v)/100)
+    prefs['opacity']=int(float(v))
+scale=tk.Scale(options,from_=45,to=100,orient='horizontal',command=opacity,troughcolor='#293747')
+scale.pack(fill='x')
+scale.set(prefs.get('opacity',100))
+opacity(scale.get())
+scale.bind('<ButtonRelease-1>',lambda e:save_view())
+pages={'Обмен':[0,1,2,3,4,5,6,7,8,9,19],'Склад':[17,16],'Чат':[11],'Отряд':[15,16],'Ещё':[12,13,16,18]}
+navbuttons={}
+current='Обмен'
+def page(key):
+    global current
+    if task is not None and key!='Чат':stop('Остановлено • смена вкладки')
+    current=key
+    if key=='Склад':refresh_book()
+    for i,widgets in groups.items():
+        for w in widgets:
+            if i in pages[key] and not (compact.get() and i==2):w.grid()
+            else:w.grid_remove()
+    for k,b in navbuttons.items():b.config(bg=mint if k==key else '#293747',fg=bg if k==key else blue)
+    small=compact.get() and key=='Обмен'
+    for i in range(5):
+        for w in groups[i+3]:
+            if isinstance(w,tk.Button):w.config(image='' if small else photos[i],pady=1)
+    amount.config(font=('Segoe UI',15 if small else 21,'bold'))
+    caption.config(text='К ОПЛАТЕ' if mode=='buy' else 'АУКЦИОН −5%' if auction.get() else 'К ПОЛУЧЕНИЮ')
+
+    fee_button.grid() if mode=='sell' else fee_button.grid_remove()
+    root.geometry('')
+for i,key in enumerate(pages):
+    nav.columnconfigure(i,weight=1)
+    b=tk.Button(nav,text=key,command=lambda k=key:page(k),padx=4,pady=6)
+    b.grid(row=0,column=i,sticky='ew',padx=1)
+    navbuttons[key]=b
+def mini():
+    if task is not None:stop('Остановлено • свёрнуто')
+    bubble.config(text='◆  TradeChat',bg=mint)
+    for w in root.grid_slaves():
+        if w!=bubble:w.grid_remove()
+    bubble.grid()
+    root.overrideredirect(True)
+    root.geometry('')
+def restore():
+    bubble.grid_remove()
+    root.overrideredirect(False)
+    nav.grid()
+    tools.grid()
+    page(current)
+bubble=put(tk.Button(text='◆  TradeChat',bg=mint,fg=bg,command=restore),22,0,3)
+bubble.grid_remove()
+def drag_start(e):
+    bubble.offset=(e.x_root-root.winfo_x(),e.y_root-root.winfo_y())
+def drag(e):
+    x,y=bubble.offset
+    root.geometry(f'+{max(0,e.x_root-x)}+{max(0,e.y_root-y)}')
+bubble.bind('<ButtonPress-3>',drag_start)
+bubble.bind('<B3-Motion>',drag)
+tools.columnconfigure(0,weight=1)
+live=tk.Button(tools,command=lambda:page('Отряд'),fg=blue,pady=3,padx=2)
+live.grid(row=0,column=0,sticky='ew')
+tk.Checkbutton(tools,text='Мини',variable=compact,command=lambda:page('Обмен'),selectcolor='#22312e').grid(row=0,column=1)
+tk.Button(tools,text='↘',command=mini,bg='#293747',pady=4).grid(row=0,column=2)
+page('Обмен')
+
+import zlib
+def png(raw,w,h,zoom=3):
+    def chunk(tag,data):
+        return struct.pack('>I',len(data))+tag+data+struct.pack('>I',zlib.crc32(tag+data))
+    rows=[]
+    for y in range(h):
+        row=raw[y*w*4:(y+1)*w*4]
+        rows.append((b'\0'+b''.join(row[i:i+3][::-1]*zoom for i in range(0,len(row),4)))*zoom)
+    return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w*zoom,h*zoom,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(b''.join(rows)))+chunk(b'IEND',b'')
+
+# Windows OCR runs locally. Only image bytes go through stdin.
+ocr_script=r"""
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null=[Windows.Storage.Streams.InMemoryRandomAccessStream,Windows.Storage.Streams,ContentType=WindowsRuntime]
+$null=[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]
+$null=[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]
+$null=[Windows.Globalization.Language,Windows.Globalization,ContentType=WindowsRuntime]
+$m=[System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {$_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'} | Select-Object -First 1
+function Resolve-Operation($op,$type){
+ $t=$m.MakeGenericMethod($type).Invoke($null,@($op))
+ $t.GetAwaiter().GetResult()
+}
+$s=[Windows.Storage.Streams.InMemoryRandomAccessStream]::new()
+$stream=[System.IO.WindowsRuntimeStreamExtensions]::AsStreamForWrite($s)
+$b=[Convert]::FromBase64String([Console]::ReadLine())
+$stream.Write($b,0,$b.Length)
+$stream.Flush()
+$s.Seek(0)
+$d=Resolve-Operation ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($s)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bmp=Resolve-Operation ($d.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$engine=[Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new('en-US'))
+if(!$engine){$engine=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()}
+$r=Resolve-Operation ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
+[Console]::Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($r.Text)))
+"""
+def read_name(data):
+    cmd=base64.b64encode(ocr_script.encode('utf-16le')).decode()
+    out=subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-EncodedCommand',cmd],
+        input=base64.b64encode(data)+b'\n',capture_output=True,timeout=5,creationflags=0x08000000,check=True)
+    name=''.join(base64.b64decode(out.stdout).decode().split())
+    return name if re.fullmatch(r'[\w.-]{2,32}',name) else ''
+def photo_api(token,chat,text,data):
+    boundary=secrets.token_hex(20)
+    body=bytearray()
+    for k,v in [('chat_id',str(chat)),('caption',text)]:
+        body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+    body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="photo"; filename="row.png"\r\nContent-Type: image/png\r\n\r\n'.encode())
+    body.extend(data+b'\r\n--'+boundary.encode()+b'--\r\n')
+    req=urllib.request.Request('https://api.telegram.org/bot'+token+'/sendPhoto',data=bytes(body),headers={'Content-Type':'multipart/form-data; boundary='+boundary})
+    with urllib.request.urlopen(req,timeout=8) as response:
+        if not json.load(response).get('ok'):raise ValueError()
+names_queue=queue.Queue()
+named=queue.Queue()
+last_name=tk.StringVar()
+tk.Label(squad,textvariable=last_name,fg=mint,wraplength=260).grid(row=8,column=0,columnspan=2)
+def recognize():
+    while True:
+        gen,label,crop,photo,send=names_queue.get()
+        nick=''
+        if crop:
+            try:nick=read_name(crop)
+            except Exception:pass
+        named.put((gen,label,nick,photo,send))
+def event_notice(k,row,x,text):
+    send=bool(tg and tg_on.get())
+    if sys.platform!='win32' or not (ocr.get() or (shots.get() and send)):
+        return tg_send(text)
+    photo=crop=None
+    try:
+        unit=root.winfo_screenwidth()/1440
+        y=max(0,row-round(8*unit))
+        h=min(round(17*unit),root.winfo_screenheight()-y)
+        start,end=round(22*unit),round(366*unit)
+        if foreground()!=bound:return tg_send(text)
+        raw=pixels((start,y,end-start,h))
+        if foreground()!=bound:return tg_send(text)
+        marks=violet(raw) if k=='cross' else mask(raw)
+        if len(marks)<35:raise ValueError()
+        # Check the same template again before allowing the crop to leave the device.
+        ref=refs[k]
+        tw,th=ref['box'][2:]
+        anchor=max(range(th),key=lambda j:sum(i//tw==j for i in ref['points']))
+        hits=sum((row-y-anchor+i//tw)*(end-start)+x-start+i%tw in marks for i in ref['points'])
+        if hits<len(ref['points'])*.65:raise ValueError()
+        if shots.get() and send:photo=png(raw,end-start,h)
+        if ocr.get():
+            # Templates end before the Russian preposition preceding the nickname.
+            left,right=(round(57*unit),x) if k=='request' else (x+refs[k]['box'][2]+round(15*unit),end)
+            left=max(start,left)
+            right=min(end,right)
+            width=right-left
+            if width>=5:
+                bw=b''.join(b'\xff\xff\xff\0' if j*(end-start)+i-start in marks else b'\0'*4 for j in range(h) for i in range(left,right))
+                crop=png(bw,width,h,4)
+    except Exception:log_event('Не удалось выделить ник')
+    names_queue.put((tg_generation,text+' • '+time.strftime('%H:%M:%S'),crop,photo,send))
+def deliver_names():
+    while not named.empty():
+        gen,label,nick,photo,send=named.get()
+        last_name.set(label+'\n'+(nick or 'Ник не прочитан'))
+        if send and gen==tg_generation and tg and tg_on.get():
+            config=tg.copy()
+            if photo and shots.get():config['photo']=photo
+            tg_tasks.put((gen,'send',config,'TradeChat • '+label+(' • '+nick if nick else '')))
+    root.after(150,deliver_names)
+last_error={}
+def report_error(code):
+    now=time.monotonic()
+    if now-last_error.get(code,-1000)<300:return
+    last_error[code]=now
+    log_event('Ошибка • '+code)
+    if errors.get():tg_send('Ошибка • '+code)
+def callback_error(cls,value,tb):
+    status.set('Ошибка • см. журнал')
+    report_error('Интерфейс • '+cls.__name__)
+root.report_callback_exception=callback_error
+def daily_check():
+    try:
+        day=(datetime.date.today()-datetime.timedelta(days=1)).isoformat()
+        if daily.get() and tg and tg_on.get() and not db.execute('SELECT 1 FROM reports WHERE day=?',(day,)).fetchone():
+            if db.execute('SELECT 1 FROM deals WHERE substr(stamp,1,10)=?',(day,)).fetchone():
+                config=dict(tg,report=day)
+                tg_tasks.put((tg_generation,'send',config,'TradeChat • '+overview(day)))
+    finally:root.after(300000,daily_check)
+
+threading.Thread(target=recognize,daemon=True).start()
+deliver_names()
+root.after(5000,daily_check)
 threading.Thread(target=tg_worker,daemon=True).start()
 tg_poll()
 if sys.platform=='win32':
