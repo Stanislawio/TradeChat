@@ -122,7 +122,7 @@ for i,name in enumerate(names):
     photos.append(tk.PhotoImage(data=icons[i]).subsample(2))
     put(tk.Button(image=photos[i],text=' '+name,compound='left',anchor='w',bg='#1c2632',pady=1,command=lambda i=i:fields[i].focus_set()),3+i)
     for j,v in enumerate([prices[i],counts[i]]):
-        e=put(tk.Entry(textvariable=v,width=8,justify='center',font=bold if j else ('Segoe UI',10),insertbackground='white',fg=mint if j else '#dae6ef',bg='#22312e' if j else '#1c2632',highlightthickness=1,highlightcolor=mint,highlightbackground='#25323f'),3+i,j+1)
+        e=put(tk.Entry(validate="key",validatecommand=(root.register(lambda value:not value or value.isdecimal()),"%P"),textvariable=v,width=8,justify='center',font=bold if j else ('Segoe UI',10),insertbackground='white',fg=mint if j else '#dae6ef',bg='#22312e' if j else '#1c2632',highlightthickness=1,highlightcolor=mint,highlightbackground='#25323f'),3+i,j+1)
         e.bind('<FocusIn>',lambda ev:ev.widget.select_range(0,'end'))
         if j:
             fields.append(e)
@@ -344,7 +344,7 @@ if sys.platform=='win32':
     root.protocol('WM_DELETE_WINDOW',lambda:(stop(''),root.destroy()))
 from tkinter import filedialog,messagebox
 import tempfile,zipfile
-VERSION='1.5.0'
+VERSION='1.5.1'
 script=Path(__file__).resolve()
 backup=script.with_name('gifts.previous.py')
 def checked(data):
@@ -480,24 +480,28 @@ def mask(raw):
 def match(ref):
     x,y,w,h=ref['box']
     if ref['screen']!=[root.winfo_screenwidth(),root.winfo_screenheight()]:return False
-    if any(ref is refs.get(k) for k in ('confirm','request','request_confirm')):
-        margin=min(140,x,ref['screen'][0]-x-w)
-        stride=w+2*margin
-        now=mask(pixels((x-margin,y,stride,h)))
-        rows=[0]*h
+    if any(ref is refs.get(k) for k in ('confirm','request','request_confirm','invite')):
+        toast=ref is refs.get('request') or ref is refs.get('invite')
+        pad=min(2,y,ref['screen'][1]-y-h) if toast else 0
+        margin=2 if ref is refs.get('invite') else 140
+        left=min(x,margin)
+        stride=w+left+min(margin,ref['screen'][0]-x-w)
+        now=mask(pixels((x-left,y-pad,stride,h+2*pad)))
+        rows=[0]*(h+2*pad)
         target=[0]*h
         for i in now:rows[i//stride]|=1<<(i%stride)
         for i in ref['points']:target[i//w]|=1<<(i%w)
         size=len(ref['points'])
         if size<35:return False
         limit=(1<<w)-1
-        for offset in range(2*margin+1):
-            common=count=0
-            for row,t in zip(rows,target):
-                line=(row>>offset)&limit
-                common+=(line&t).bit_count()
-                count+=line.bit_count()
-            if 2*common>=.85*(count+size):return True
+        for dy in range(2*pad+1):
+            for offset in range(stride-w+1):
+                common=count=0
+                for row,t in zip(rows[dy:],target):
+                    line=(row>>offset)&limit
+                    common+=(line&t).bit_count()
+                    count+=line.bit_count()
+                if 2*common>=.85*(count+size):return True
         return False
     now=mask(pixels((x,y,w,h)))
     old=set(ref['points'])
@@ -531,11 +535,18 @@ learning=None
 def learn(kind):
     global learning
     stop('Настройка отряда')
-    watch.set(False)
+    banner.grid_remove()
     accept.set(False)
     accept_req.set(False)
     learning=kind
-    hint.set('Когда видишь нужный текст, нажми F6 в игре. Esc — отмена')
+    if kind.endswith('confirm'):
+        hint.set('В игре нажми Y. Когда появятся две кнопки в центре, нажми F6')
+    else:
+        hint.set('F6 при уведомлении слева. Для звука этого достаточно')
+def in_dialog(x,y,r,b,w,h,button=False):
+    if button:
+        return .30*w<x<r<w*.50 and h*.505<y<b<h*.64
+    return w*.29<x<r<w*.71 and h*.40<y<b<h*.505
 def freeze():
     global learning
     kind,learning=learning,None
@@ -568,6 +579,14 @@ def freeze():
         if not (0<=x<r<=w and 0<=y<b<=h and r-x<=700 and b-y<=100):
             canvas.itemconfig(tip,text='Выдели одну строку текста')
             return
+        if kind in ('confirm','button') and not in_dialog(x,y,r,b,w,h,kind=='button'):
+            if r<w*.3:
+                top.destroy()
+                learn('request_confirm' if request else 'confirm')
+                hint.set('Это уведомление слева. В игре нажми Y, затем F6 на окне с кнопками')
+            else:
+                canvas.itemconfig(tip,text='Выдели надпись «Подтвердить» слева от «Отменить»' if kind=='button' else 'Выдели текст в центре окна. Нет окна? Esc, затем Y в игре')
+            return
         points=mask(b''.join(raw[(row*w+x)*4:(row*w+r)*4] for row in range(y,b)))
         if len(points)<35 or len(points)>.55*(b-y)*(r-x):
             canvas.itemconfig(tip,text='Выдели светлый текст на тёмном фоне')
@@ -585,7 +604,13 @@ def freeze():
         replace(refsfile,json.dumps({**refs,**saved_refs}).encode())
         refs.update(saved_refs)
         top.destroy()
-        hint.set('Образец сохранён. Включи уведомления.')
+        if kind in kinds:
+            history[kind]=[0,0,False]
+            watch.set(True)
+            configure_squad()
+            hint.set('Звук включён • Вернись в игру. Окно нужно только для автоприёма')
+        else:
+            hint.set('Окно сохранено • Автоприём включается отдельно')
     canvas.bind('<Button-1>',lambda e:start.__setitem__(slice(None),[e.x,e.y]))
     canvas.bind('<B1-Motion>',lambda e:canvas.coords(box,*start,e.x,e.y))
     canvas.bind('<ButtonRelease-1>',finish)
@@ -611,6 +636,7 @@ def configure_squad():
         hint.set('Слежу: '+', '.join(labels[k] for k in kinds if k in refs) if bound else 'Перейди в игру и нажми F6')
     else:hint.set('Оповещения отключены')
     if not watch.get():
+        banner.grid_remove()
         for k in kinds:allow(k).set(False)
 
 def configure_accept(k):
@@ -632,7 +658,7 @@ def tap_y():
 
 def squad_step():
     global pending_kind,pending_until
-    if not watch.get() or updating or not bound or foreground()!=bound:
+    if learning or not watch.get() or updating or not bound or foreground()!=bound:
         cancel_pending()
         return
     if pending_until:
@@ -699,7 +725,7 @@ tk.Button(squad,text='Проверить звук',command=lambda:alert('Про�
 for j,k in enumerate(kinds):
     squad.columnconfigure(j,weight=1)
     tk.Label(squad,text=['Заявки','Приглашения'][j],fg=blue).grid(row=1,column=j)
-    for i,(label,kind) in enumerate([('1. Текст',k),('2. Окно','request_confirm' if j==0 else 'confirm')]):
+    for i,(label,kind) in enumerate([('Для звука',k),('Для приёма','request_confirm' if j==0 else 'confirm')]):
         tk.Button(squad,text=label,command=lambda k=kind:learn(k),bg='#293747').grid(row=i+2,column=j,sticky='ew',padx=1,pady=1)
     tk.Checkbutton(squad,text='Автоприём',variable=allow(k),command=lambda k=k:configure_accept(k),selectcolor='#22312e').grid(row=4,column=j)
 tk.Label(squad,textvariable=hint,wraplength=260,fg=mint).grid(row=5,column=0,columnspan=2)
