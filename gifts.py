@@ -360,7 +360,7 @@ if sys.platform=='win32':
     root.protocol('WM_DELETE_WINDOW',lambda:(stop(''),root.destroy()))
 from tkinter import filedialog,messagebox
 import tempfile,zipfile
-VERSION='1.8.1'
+VERSION='1.8.2'
 script=Path(__file__).resolve()
 backup=script.with_name('gifts.previous.py')
 def checked(data):
@@ -544,7 +544,12 @@ def match(ref,all_rows=False):
 
 refsfile=file.with_name('squad.json')
 refs=read(refsfile)
-watch=tk.BooleanVar()
+watch_file=file.with_name('watch.json')
+watch=tk.BooleanVar(value=read(watch_file).get('enabled') is True)
+def remember_watch(*args):
+    try:replace(watch_file,json.dumps({'enabled':watch.get()}).encode())
+    except OSError:hint.set('Не удалось сохранить настройку уведомлений')
+watch.trace_add('write',remember_watch)
 accept=tk.BooleanVar()
 accept_req=tk.BooleanVar()
 pending_kind='invite'
@@ -730,7 +735,6 @@ def same_event(a,b):
     return alike(a[0],b[0],.91) and (min(len(a[1]),len(b[1]))<16 or alike(a[1],b[1],.92))
 
 # The notification history has a small white close cross beside the clock.
-history_until={}
 def history_cross(row):
     scale=root.winfo_screenwidth()/1440
     for unit in {1.0,round(scale,2)}:
@@ -761,13 +765,6 @@ def history_cross(row):
 
 def fresh(kind,row,match_x):
     now=time.monotonic()
-    key=(kind,row)
-    if history_cross(row):
-        if now>=history_until.get(key,0):
-            log_event('История чата • пропущено • '+labels[kind])
-        history_until[key]=now+1
-        return False
-    if now<history_until.get(key,0):return False
     if not any(abs(row-old)<=3 for old in candidates.get(kind,())):return False
     sig=signature(row,kind,match_x)
     records=recent[kind]
@@ -820,18 +817,19 @@ def squad_step():
         summary.append(short+' '+str(len(rows)))
         visible+=len(rows)
         for row,x,score in rows:
-            if fresh(k,row,x):found.append((k,score))
+            if fresh(k,row,x):found.append((k,score,history_cross(row)))
         candidates[k]=[row for row,x,score in rows]
     scan_status.set('  ·  '.join(summary))
     if not found:return
     pending_kind=found[0][0]
-    for kind,score in found:
-        log_event('Распознано • '+labels[kind]+' • '+str(round(score*100))+'%')
-        tg_send(labels[kind])
+    for kind,score,history in found:
+        suffix=' • из истории чата' if history else ''
+        log_event('Распознано • '+labels[kind]+' • '+str(round(score*100))+'%'+suffix)
+        tg_send(labels[kind]+suffix)
     text=labels[pending_kind] if len(found)==1 else 'Новых событий: '+str(len(found))
     hint.set(text)
     alert(text)
-    if visible==1 and found[0][1]>=.85 and pending_kind!='cross' and allow(pending_kind).get() and foreground()==bound:
+    if visible==1 and not found[0][2] and found[0][1]>=.85 and pending_kind!='cross' and allow(pending_kind).get() and foreground()==bound:
         if task is not None and note.get().startswith('Локация'):
             stop('Авточат остановлен • приглашение')
         if task is not None or any(win.GetAsyncKeyState(k)&32768 for k in (17,18,16,89,1)):
@@ -860,11 +858,18 @@ def monitor():
         candidates.clear()
         scan_status.set('Сбой захвата • повтор')
         hint.set('Сбой захвата, повторяю: '+str(exc)[:40])
+    state=scan_status.get()
+    if state.startswith('Заявки'):
+        if 'масштаб!' in state:state='проверь масштаб'
+        elif not any(k in refs for k in kinds):state='нет образцов'
+        else:state='Слежу'
+    elif not watch.get() and not learning:state='выключено'
+    squad_button.config(text='Отряд • '+state+' ▾')
     root.after(220,monitor)
 def toggle_squad():
     if squad.winfo_manager():squad.grid_remove()
     else:squad.grid(row=15,column=0,columnspan=3,sticky='ew')
-put(tk.Button(text='Отряд  ▾',command=toggle_squad,bg='#293747'),14,0,3)
+squad_button=put(tk.Button(text='Отряд  ▾',command=toggle_squad,bg='#293747'),14,0,3)
 squad=tk.Frame(root)
 tk.Label(squad,textvariable=scan_status,fg=blue,wraplength=265).grid(row=7,column=0,columnspan=2)
 tk.Checkbutton(squad,text='Уведомления',variable=watch,command=configure_squad,selectcolor='#22312e').grid(row=0,column=0)
