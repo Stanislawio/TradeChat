@@ -313,6 +313,10 @@ def tick():
         previous=down
         bind=117 in new
         start=118 in new
+        if new & {121,27} and (accept.get() or learning or pending_until):
+            accept.set(False)
+            cancel_squad()
+            hint.set('Автопринятие остановлено')
         if task is not None:
             if down & {121,27} or foreground()!=target:
                 stop('Остановлено • '+"F7"+' для запуска')
@@ -321,9 +325,12 @@ def tick():
             elif time.monotonic()>=due:
                 wait=next(task)
                 due=time.monotonic()+wait/1000
-        elif bind and panel.winfo_manager():
+        elif bind and (panel.winfo_manager() or squad.winfo_manager() or learning):
             bind_game()
-        elif not down & {121,27} and start and panel.winfo_manager():
+            if bound and bound==foreground():
+                hint.set('Игра привязана')
+                if learning:freeze()
+        elif not down & {121,27} and start and not pending_until and not learning and panel.winfo_manager():
             begin()
     except StopIteration:stop('Остановлено')
     except Exception as e:stop(str(e))
@@ -334,10 +341,9 @@ if sys.platform=='win32':
     win.GetForegroundWindow.restype=ctypes.c_void_p
     win.GetWindowTextW.argtypes=[ctypes.c_void_p,ctypes.c_wchar_p,ctypes.c_int]
     root.protocol('WM_DELETE_WINDOW',lambda:(stop(''),root.destroy()))
-    tick()
 from tkinter import filedialog,messagebox
 import tempfile,zipfile
-VERSION='1.3.0'
+VERSION='1.4.0'
 script=Path(__file__).resolve()
 backup=script.with_name('gifts.previous.py')
 def checked(data):
@@ -374,6 +380,7 @@ def update_app(rollback=False):
     global updating
     if updating:return
     updating=True
+    cancel_squad()
     stop('Авточат остановлен')
     try:
         if rollback:
@@ -439,4 +446,198 @@ if enabled.get() and sys.platform=='win32':
     except Exception as exc:
         print('Update skipped:',type(exc).__name__)
         status.set('Обновление недоступно')
+# Read only a local rectangle of the visible game. No images are uploaded.
+import struct,base64
+def pixels(box):
+    x,y,w,h=box
+    if w<1 or h<1 or w*h>24000000:raise ValueError('Размер области')
+    ptr=ctypes.c_void_p
+    g=ctypes.windll.gdi32
+    for fn in (win.GetDC,g.CreateCompatibleDC,g.CreateDIBSection,g.SelectObject):
+        fn.restype=ptr
+    src=ptr(win.GetDC(0))
+    dst=ptr(g.CreateCompatibleDC(src))
+    info=struct.pack('<IiiHHIIiiII',40,w,-h,1,32,0,0,0,0,0,0)
+    data=ptr()
+    bitmap=ptr(g.CreateDIBSection(dst,info,0,ctypes.byref(data),0,0))
+    before=ptr(g.SelectObject(dst,bitmap))
+    try:
+        if not data or not before or not g.BitBlt(dst,0,0,w,h,src,x,y,0x00CC0020):
+            raise RuntimeError('Не удалось прочитать экран')
+        g.GdiFlush()
+        return ctypes.string_at(data,w*h*4)
+    finally:
+        if before:g.SelectObject(dst,before)
+        g.DeleteObject(bitmap)
+        g.DeleteDC(dst)
+        win.ReleaseDC(0,src)
+
+def mask(raw):
+    # White text over a changing dark background.
+    return {i for i,v in enumerate(raw[1::4]) if v>=165 and raw[4*i]>=145 and raw[4*i+2]>=145}
+
+def match(ref):
+    x,y,w,h=ref['box']
+    if ref['screen']!=[root.winfo_screenwidth(),root.winfo_screenheight()]:return False
+    now=mask(pixels((x,y,w,h)))
+    old=set(ref['points'])
+    return len(old)>=35 and 2*len(old & now)>=.85*(len(old)+len(now))
+
+refsfile=file.with_name('squad.json')
+refs=read(refsfile)
+watch=tk.BooleanVar()
+accept=tk.BooleanVar()
+hint=tk.StringVar(value='В игре нажми F6 для привязки')
+learning=None
+def learn(kind):
+    global learning
+    stop('Настройка отряда')
+    watch.set(False)
+    accept.set(False)
+    learning=kind
+    hint.set('Когда видишь нужный текст, нажми F6 в игре. Esc — отмена')
+def freeze():
+    global learning
+    kind,learning=learning,None
+    w,h=root.winfo_screenwidth(),root.winfo_screenheight()
+    raw=pixels((0,0,w,h))
+    rgb=bytearray(w*h*3)
+    for j in range(3):rgb[j::3]=raw[2-j::4]
+    photo=tk.PhotoImage(data=f'P6 {w} {h} 255\n'.encode()+rgb,format='PPM')
+    top=tk.Toplevel(root)
+    top.overrideredirect(True)
+    top.geometry(f'{w}x{h}+0+0')
+    top.attributes('-topmost',True)
+    canvas=tk.Canvas(top,highlightthickness=0,cursor='crosshair')
+    canvas.pack(fill='both',expand=True)
+    canvas.photo=photo
+    canvas.create_image(0,0,image=photo,anchor='nw')
+    box=canvas.create_rectangle(0,0,0,0,outline='cyan',width=2)
+    prompt='Обведи фразу «Новое приглашение в отряд» без ника' if kind=='invite' else ('Обведи текст кнопки принятия' if kind=='button' else 'Обведи текст о вступлении в отряд без ника')
+    tip=canvas.create_text(w//2,42,text=prompt+'   •   Esc — отмена',fill='yellow',font=('Arial',15,'bold'))
+    start=[0,0]
+    def finish(e):
+        x,r=sorted((start[0],e.x))
+        y,b=sorted((start[1],e.y))
+        if not (0<=x<r<=w and 0<=y<b<=h and r-x<=700 and b-y<=100):
+            canvas.itemconfig(tip,text='Выдели одну строку текста')
+            return
+        points=mask(b''.join(raw[(row*w+x)*4:(row*w+r)*4] for row in range(y,b)))
+        if len(points)<35 or len(points)>.55*(b-y)*(r-x):
+            canvas.itemconfig(tip,text='Выдели светлый текст на тёмном фоне')
+            return
+        refs[kind]=dict(screen=[w,h],box=[x,y,r-x,b-y],points=sorted(points))
+        replace(refsfile,json.dumps(refs).encode())
+        top.destroy()
+        hint.set('Образец сохранён. Включи уведомления.')
+    canvas.bind('<Button-1>',lambda e:start.__setitem__(slice(None),[e.x,e.y]))
+    canvas.bind('<B1-Motion>',lambda e:canvas.coords(box,*start,e.x,e.y))
+    canvas.bind('<ButtonRelease-1>',finish)
+    top.bind('<Escape>',lambda e:top.destroy())
+    top.focus_force()
+
+seen=False
+hits=misses=0
+pending_until=0
+def cancel_squad():
+    global pending_until,learning,hits
+    pending_until=0
+    hits=0
+    learning=None
+    if 89 in held:release(89)
+
+def configure_squad():
+    cancel_squad()
+    if watch.get() and 'invite' not in refs:
+        watch.set(False)
+        hint.set('Сначала настрой образец приглашения')
+    elif watch.get():
+        hint.set('Жду приглашение' if bound else 'Перейди в игру и нажми F6')
+    else:hint.set('Оповещения отключены')
+    if not watch.get():accept.set(False)
+
+def configure_accept():
+    cancel_squad()
+    if accept.get():
+        if not all(k in refs for k in ('invite','confirm','button')):
+            accept.set(False)
+            hint.set('Нужны все три образца')
+            return
+        watch.set(True)
+        configure_squad()
+    else:hint.set('Автопринятие выключено')
+
+def tap_y():
+    held.add(89)
+    win.keybd_event(89,win.MapVirtualKeyW(89,0),0,0)
+    root.after(70,lambda:release(89) if 89 in held else None)
+
+def squad_step():
+    global seen,hits,misses,pending_until
+    if not watch.get() or updating or not bound or foreground()!=bound:
+        cancel_pending()
+        return
+    if pending_until:
+        if time.monotonic()>pending_until:
+            cancel_pending()
+            hint.set('Подтверждение не найдено • проверь вручную')
+        elif accept.get() and match(refs['confirm']) and match(refs['button']):
+            x,y,w,h=refs['button']['box']
+            cancel_pending()
+            if foreground()==bound and win.SetCursorPos(x+w//2,y+h//2):
+                pos=(ctypes.c_long*2)()
+                if win.GetCursorPos(ctypes.byref(pos)) and tuple(pos)==(x+w//2,y+h//2) and foreground()==bound:
+                    win.mouse_event(2,0,0,0,0)
+                    win.mouse_event(4,0,0,0,0)
+                    hint.set('Нажата кнопка • проверь вступление')
+        return
+    if not match(refs['invite']):
+        misses+=1
+        hits=0
+        if misses>=4:seen=False
+        return
+    misses=0
+    hits+=1
+    if seen or hits<2:return
+    seen=True
+    hint.set('Новое приглашение в отряд!')
+    root.bell()
+    if accept.get():
+        if task is not None and note.get().startswith('Локация'):
+            stop('Авточат остановлен • приглашение')
+        if task is not None or any(win.GetAsyncKeyState(k)&32768 for k in (17,18,16,89,1)):
+            hint.set('Приглашение • ввод занят, прими вручную')
+        elif foreground()==bound:
+            pending_until=time.monotonic()+4
+            tap_y()
+            hint.set('Приглашение • жду подтверждение')
+
+def cancel_pending():
+    global pending_until,hits
+    pending_until=0
+    hits=0
+
+def monitor():
+    try:squad_step()
+    except Exception as exc:
+        watch.set(False)
+        configure_squad()
+        hint.set('Ошибка: '+str(exc)[:55])
+    root.after(220,monitor)
+def toggle_squad():
+    if squad.winfo_manager():squad.grid_remove()
+    else:squad.grid(row=15,column=0,columnspan=3,sticky='ew')
+put(tk.Button(text='Отряд  ▾',command=toggle_squad,bg='#293747'),14,0,3)
+squad=tk.Frame(root)
+for i,(label,var,cmd) in enumerate([('Уведомления',watch,configure_squad),('Автопринятие',accept,configure_accept)]):
+    tk.Checkbutton(squad,text=label,variable=var,command=cmd,selectcolor='#22312e').grid(row=0,column=i)
+    squad.columnconfigure(i,weight=1)
+for i,(label,kind) in enumerate([('1. Текст приглашения','invite'),('2. Текст подтверждения','confirm'),('3. Кнопка принятия','button')]):
+    tk.Button(squad,text=label,command=lambda k=kind:learn(k),bg='#293747').grid(row=i+1,column=0,columnspan=2,sticky='ew',pady=1)
+tk.Label(squad,textvariable=hint,wraplength=260,fg=mint).grid(row=4,column=0,columnspan=2)
+
+if sys.platform=='win32':
+    root.protocol('WM_DELETE_WINDOW',lambda:(cancel_squad(),stop(''),root.destroy()))
+    tick()
+    monitor()
 root.mainloop()
