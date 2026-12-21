@@ -2201,14 +2201,24 @@ class ScanGroups(dict):
 
 screen_quotes=ScanGroups()
 trade_visible=False
+trade_blocked=False
 def full_slots():
-    global trade_visible
+    global trade_visible,trade_blocked
     sw,sh=root.winfo_screenwidth(),root.winfo_screenheight()
     raw=pixels((0,0,sw,sh))
     trade=trade_origin(raw[1::4],sw,sh)
+    blocked=trade is False
+    if trade:
+        x,y=trade
+        left,top=root.winfo_rootx(),root.winfo_rooty()
+        blocked=(root.winfo_viewable() and left<x+592 and left+root.winfo_width()>x
+                 and top-32<y+260 and top+root.winfo_height()>y)
+    if blocked and not trade_blocked:scan_log('Обмен • панель перекрыта, оценка остановлена')
+    trade_blocked=blocked
     if trade_visible!=(trade is not None):
         trade_visible=trade is not None
         scan_log('Обмен • только нижний блок' if trade_visible else 'Обмен • выход')
+    if blocked:return None
     return find_gifts(raw,sw,sh,trade)
 
 def count_mask(raw,w,h,aligned=True):
@@ -2360,6 +2370,7 @@ def trade_origin(channel,sw,sh):
     # headers stay visible even before the partner unlocks the offer.
     y=sh//2+58
     if y<448 or y+260>sh:return None
+    partial=False
     for x in range(max(0,sw//2-650),min(sw-592,sw//2-624)):
         def panel(top):
             def rail(col):
@@ -2374,10 +2385,14 @@ def trade_origin(channel,sw,sh):
                 if not (divider(x+222) and divider(x+370)):return False
             header=channel[(top-32)*sw+x+5:(top-32)*sw+x+587:5]
             return sum(28<=v<=105 for v in header)>75
-        if panel(y) and panel(y-407):return x,y
-    return None
+        lower,upper=panel(y),panel(y-407)
+        if lower and upper:return x,y
+        if lower or upper:partial=True
+    # One panel is not enough to price a trade or resume inventory pricing.
+    return False if partial else None
 
 def find_gifts(raw,sw,sh,trade=None):
+    if trade is False:return None
     channel=raw[1::4]
     candidates={}
     shelf=None
@@ -2599,7 +2614,7 @@ def scan_worker():
                     if len(location)>=3:
                         # Keep samples even when OCR returns a plausible but wrong number.
                         rows='.'.join(format(row,'x') for row in counter_rows(bits,w))
-                        scan_log('Цифры v3.9 • маска %s@%s,%s: %s'%(k,location[1],location[2],rows))
+                        scan_log('Цифры v3.10 • маска %s@%s,%s: %s'%(k,location[1],location[2],rows))
                     label=bag_counter(bits,w) if k==4 and location else bits
                     count,clean=local_quantity(label,w)
                     if clean is None:
@@ -2804,6 +2819,10 @@ def poll_scan():
             if scan_result:assist.set('Снимок • '+money(sum(a*b for a,b in zip(scan_result,rates['buy'])))+' • сверь')
             return
         keys=read_slots()
+        if side==FULL and trade_blocked:
+            if scan_key or screen_quotes:invalidate()
+            assist.set('Обмен • открой обе панели и убери окно с предложения')
+            return
         if foreground()!=reader_target:return
         if same_stacks(keys,scan_key):keys=scan_key
         if keys==scan_key:
@@ -2839,7 +2858,7 @@ def poll_scan():
         if not keys:return assist.set('Авто • открой инвентарь или обмен' if reader_auto else 'Нет видимых стопок' if side==FULL else side+' • не вижу все стопки')
         if time.monotonic()-scan_time>.5:
             scan_time=float('inf')
-            scan_log('Цифры v3.9 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
+            scan_log('Цифры v3.10 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
             scan_jobs.put((scan_token,keys))
             assist.set(side+' • читаю стопки ('+str(len(keys))+')')
         while not scan_answers.empty():
