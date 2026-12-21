@@ -804,8 +804,11 @@ def signature(row,kind,match_x):
         nick={i for i in full if round(58*unit)<=i%width<x}
     else:
         nick={i for i in full if i%width>=edge}
-    return (full,
-            sample(round(324*unit),row-round(31*unit),round(42*unit),round(17*unit)),nick)
+    # Store points relative to the matched phrase, so the same message
+    # shown with a horizontal shift (e.g. in the chat history) still compares as equal.
+    def rel(points):return {(i//width)*8192+(i%width-x+4096) for i in points}
+    return (rel(full),
+            sample(round(324*unit),row-round(31*unit),round(42*unit),round(17*unit)),rel(nick))
 
 def alike(a,b,minimum):
     if not a or not b:return not a and not b
@@ -899,7 +902,12 @@ def squad_step():
         summary.append(short+' '+str(len(rows)))
         visible+=len(rows)
         for row,x,score in rows:
-            if fresh(k,row,x):found.append((k,score,history_cross(row),row,x))
+            if not fresh(k,row,x):continue
+            if history_cross(row):
+                # Old entries reappear when the chat is opened: remember them, but do not notify again.
+                log_event('Пропущено • '+labels[k]+' • из истории чата')
+                continue
+            found.append((k,score,False,row,x))
         candidates[k]=[row for row,x,score in rows]
     scan_status.set('  ·  '.join(summary))
     if not found:return
