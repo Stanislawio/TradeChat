@@ -2213,6 +2213,9 @@ def count_mask(raw,w,h,aligned=True):
 
 # Small inventory counters. Each row is a bit mask, high bit on the left.
 _COUNT_FONT={
+    # Alternate stroke positions captured in three-digit inventory labels.
+    '2b':(8,(8,126,67,67,3,30,124,64,64,127)),
+    '9b':(8,(126,99,67,99,127,63,67,99,126)),
     '0':(8,(8,126,195,195,193,193,193,195,67,126)),
     '5':(8,(127,64,92,126,67,3,67,67,126)),
     '8':(8,(126,194,195,126,126,195,195,195,126)),
@@ -2290,6 +2293,7 @@ def local_quantity(bits,w):
             for start in range(pos,min(pos+4,width-size+1)):
                 if ink>>pos & ((1<<(start-pos))-1):break
                 mismatch=error(start,char)
+                if char in '29':mismatch=min(mismatch,error(start,char+'b'))
                 if mismatch<=(5 if char=='1' else 10):
                     visit(start+size,value+char,score+mismatch)
     visit(0,'',0)
@@ -2512,7 +2516,7 @@ def scan_worker():
                     if len(location)>=3:
                         # Keep samples even when OCR returns a plausible but wrong number.
                         rows='.'.join(format(row,'x') for row in counter_rows(bits,w))
-                        scan_log('Цифры v3.4 • маска %s@%s,%s: %s'%(k,location[1],location[2],rows))
+                        scan_log('Цифры v3.5 • маска %s@%s,%s: %s'%(k,location[1],location[2],rows))
                     label=bag_counter(bits,w) if k==4 and location else bits
                     count,clean=local_quantity(label,w)
                     if clean is None:
@@ -2748,7 +2752,7 @@ def poll_scan():
         if time.monotonic()-scan_time>.5:
             scan_time=float('inf')
             scan_jobs.put((scan_token,keys))
-            scan_log('Цифры v3.4 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
+            scan_log('Цифры v3.5 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
             assist.set(side+' • читаю стопки ('+str(len(keys))+')')
         while not scan_answers.empty():
             token,q=scan_answers.get()

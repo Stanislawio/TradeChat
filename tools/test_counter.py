@@ -51,8 +51,18 @@ for points,expected in ((eight,8),(eighty_five,85),(fifty,50)):
     assert local_quantity(bag_counter(points,52),52)[0]==expected,expected
 
 # Fixed-width cells include the blank space after a narrow 1.
-for number in range(1,1000):
+for number in range(1,10000):
     points = frozenset((12-y)*52+8*i+x for i,c in enumerate(str(number)+'×')
                        for y,row in enumerate(_COUNTER_BITS[c])
                        for x in range(8) if row>>x & 1)
     assert local_quantity(points,52)[0]==number,number
+
+# Two missing pixels must not turn a real stack into a different price.
+from random import Random
+rng = Random(1)
+for points,expected in ((a,23),(b,16),(nine_three,93),(seven_six,76),
+                        (three_digits,243),(real_large,229),(real_bag,79),
+                        (eight,8),(eighty_five,85),(fifty,50)):
+    for _ in range(200):
+        damaged = points.difference(rng.sample(sorted(points),2))
+        assert local_quantity(bag_counter(damaged,52),52)[0]==expected,expected
