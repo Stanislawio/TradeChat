@@ -848,20 +848,30 @@ def history_cross(row):
                     if edges<=radius-1:return True
     return False
 
-def fresh(kind,row,match_x):
+def fresh(kind,row,match_x,history=False):
+    # Returns the event signature for a new event, otherwise None.
+    # A record remembers whether the event was only seen as an old chat entry
+    # (quiet=True): if it later shows up as a normal notification, it is reported.
     now=time.monotonic()
-    if not any(abs(row-old)<=3 for old in candidates.get(kind,())):return False
+    if not any(abs(row-old)<=3 for old in candidates.get(kind,())):return None
     sig=signature(row,kind,match_x)
     records=recent[kind]
-    records[:]=[(t,s) for t,s in records if now-t<600]
-    for i,(_,s) in enumerate(records):
+    records[:]=[r for r in records if now-r[0]<600]
+    for i,(_,s,quiet) in enumerate(records):
         if same_event(s,sig):
-            records[i]=(now,s)
-            return False
-    if foreground()!=bound:return False
-    records.append((now,sig))
+            if quiet and not history and foreground()==bound:
+                records[i]=(now,s,False)
+                return s
+            records[i]=(now,s,quiet)
+            return None
+    if foreground()!=bound:return None
+    records.append((now,sig,history))
     del records[:-48]
-    return True
+    return sig
+def mark_reported(kind,sig):
+    records=recent[kind]
+    for i,(t,s,_) in enumerate(records):
+        if s is sig:records[i]=(t,s,False)
 
 history_since=None
 history_last=0
@@ -909,7 +919,8 @@ def squad_step():
         for row,x,score in rows:
             history=history_cross(row)
             history_rows=history_rows or history
-            if fresh(k,row,x):found.append((k,score,history,row,x))
+            sig=fresh(k,row,x,history)
+            if sig is not None:found.append((k,score,history,row,x,sig))
         candidates[k]=[row for row,x,score in rows]
     scan_status.set('  ·  '.join(summary))
     # Opening the chat shows old entries all at once. Only entries that appear in the
@@ -922,6 +933,8 @@ def squad_step():
     old=[item for item in found if item[2] and now-history_since<=HISTORY_BURST]
     for kind,*_ in old:log_event('Пропущено • '+labels[kind]+' • старая запись в чате')
     found=[item for item in found if item not in old]
+    for kind,*_,sig in found:mark_reported(kind,sig)
+    found=[item[:5] for item in found]
     if not found:return
     if auto_pause.get() and (task is not None or resume_job):
         pause_for_trade()
