@@ -2485,10 +2485,13 @@ def find_gifts(raw,sw,sh,trade=None):
                 for cols,rows in ((1,1),(2,1),(2,2)):
                     if i+cols<=8:
                         candidates[tx+74*i,ty+76*j,cols,rows]=3 if j+rows>3 else 2
+    # In the partner's trade panel the hatched (locked) background lightens the grid lines
+    # to ~22 (owner's game 22.12 00:12); its position is already known from trade_origin.
+    level=32 if trade is not None else 16
     def dark_vertical(x,y,h):
-        return any(sum(v<16 for v in channel[(y+4)*sw+x+d:(y+h-3)*sw+x+d:sw])>.72*(h-7) for d in (0,-1,1) if 0<=x+d<sw)
+        return any(sum(v<level for v in channel[(y+4)*sw+x+d:(y+h-3)*sw+x+d:sw])>.72*(h-7) for d in (0,-1,1) if 0<=x+d<sw)
     def dark_horizontal(x,y,w):
-        return any(sum(v<16 for v in channel[(y+d)*sw+x+4:(y+d)*sw+x+w-3])>.72*(w-7) for d in (0,-1,1) if 0<=y+d<sh)
+        return any(sum(v<level for v in channel[(y+d)*sw+x+4:(y+d)*sw+x+w-3])>.72*(w-7) for d in (0,-1,1) if 0<=y+d<sh)
     found=[]
     for (x,y,cols,rows),source in sorted(candidates.items(),key=lambda a:(a[1],-a[0][2]*a[0][3])):
         w,h=74*cols,76*rows
