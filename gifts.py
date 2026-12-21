@@ -863,6 +863,9 @@ def fresh(kind,row,match_x):
     del records[:-48]
     return True
 
+history_since=None
+history_last=0
+HISTORY_BURST=2.0
 def squad_step():
     global pending_kind,pending_until
     if learning or not watch.get() or updating or not bound or foreground()!=bound:
@@ -888,9 +891,11 @@ def squad_step():
                     win.mouse_event(4,0,0,0,0)
                     hint.set('Нажата кнопка • проверь вступление')
         return
+    global history_since,history_last
     found=[]
     visible=0
     summary=[]
+    history_rows=False
     for k,short in zip(kinds,('Заявки','Пригл.','Межфр.')):
         if k not in refs:
             summary.append(short+' —')
@@ -902,21 +907,28 @@ def squad_step():
         summary.append(short+' '+str(len(rows)))
         visible+=len(rows)
         for row,x,score in rows:
-            if not fresh(k,row,x):continue
-            if history_cross(row):
-                # Old entries reappear when the chat is opened: remember them, but do not notify again.
-                log_event('Пропущено • '+labels[k]+' • из истории чата')
-                continue
-            found.append((k,score,False,row,x))
+            history=history_cross(row)
+            history_rows=history_rows or history
+            if fresh(k,row,x):found.append((k,score,history,row,x))
         candidates[k]=[row for row,x,score in rows]
     scan_status.set('  ·  '.join(summary))
+    # Opening the chat shows old entries all at once. Only entries that appear in the
+    # first seconds after the history became visible are treated as old; a new entry
+    # that arrives later while the chat stays open is still reported.
+    now=time.monotonic()
+    if history_rows:
+        if history_since is None or now-history_last>1.0:history_since=now
+        history_last=now
+    old=[item for item in found if item[2] and now-history_since<=HISTORY_BURST]
+    for kind,*_ in old:log_event('Пропущено • '+labels[kind]+' • старая запись в чате')
+    found=[item for item in found if item not in old]
     if not found:return
     if auto_pause.get() and (task is not None or resume_job):
         pause_for_trade()
         if any(item[2] for item in found):cancel_resume()
     pending_kind=found[0][0]
     for kind,score,history,row,x in found:
-        suffix=' • из истории чата' if history else ''
+        suffix=' • новое в чате' if history else ''
         log_event('Распознано • '+labels[kind]+' • '+str(round(score*100))+'%'+suffix)
         event_notice(kind,row,x,labels[kind]+suffix)
     text=labels[pending_kind] if len(found)==1 else 'Новых событий: '+str(len(found))
