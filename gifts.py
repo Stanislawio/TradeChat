@@ -1053,6 +1053,14 @@ def history_cross(row):
                     if edges<=radius-1:return True
     return False
 
+def in_chat_area(row):
+    # The chat window sits in the bottom-left corner (1440×1200: tabs from y≈883, input to y≈1190,
+    # scaled by height). A pop-up toast also shows «01:26 ×» beside its text, so the close cross
+    # alone does not prove a row is an old chat entry: it must also be inside the chat window.
+    sh=root.winfo_screenheight()
+    u=sh/1200
+    return sh-round((1200-875)*u)<=row<=sh-round(5*u)
+
 def same_recent(a,b):
     # Within a short time the same request can move: toasts shift when the next one
     # arrives and the chat scrolls, so the area above the line (a[1]) changes. The nick
@@ -1123,7 +1131,15 @@ def chat_open():
     return captions() or edge(5,460,883) or edge(5,460,914)
 chat_seen=False
 def squad_step():
-    global pending_kind,pending_until
+    global pending_kind,pending_until,bound
+    # After a game restart the window changes; re-bind to a recognized Stalcraft window by itself.
+    fg=foreground()
+    if fg and fg!=bound and not learning:
+        try:
+            if recognized_game(fg[0]):
+                bound=fg
+                log_event('Игра привязана автоматически')
+        except Exception:pass
     if learning or not watch.get() or updating or not bound or foreground()!=bound:
         candidates.clear()
         cancel_pending()
@@ -1163,7 +1179,7 @@ def squad_step():
         summary.append(short+' '+str(len(rows)))
         visible+=len(rows)
         for row,x,score in rows:
-            history=history_cross(row)
+            history=history_cross(row) and in_chat_area(row)
             history_rows=history_rows or history
             sig=fresh(k,row,x,history)
             if sig is not None:found.append((k,score,history,row,x,sig))
