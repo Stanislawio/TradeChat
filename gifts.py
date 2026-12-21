@@ -2366,6 +2366,10 @@ def find_gifts(raw,sw,sh):
                 for cols,rows in ((1,1),(2,1),(2,2)):
                     if i+cols<=8 and j+rows<=n:
                         candidates[sw//2+x+74*i,sh//2+y+76*j,cols,rows]=2
+    # The inventory shows eight full rows plus 30 px. A 2x2 gift
+    # beginning on row eight has no visible bottom bar.
+    for i in range(7):
+        candidates[sw//2+67+74*i,sh//2-320+7*76,2,2]=3
     def dark_vertical(x,y,h):
         return any(sum(v<16 for v in channel[(y+4)*sw+x+d:(y+h-3)*sw+x+d:sw])>.72*(h-7) for d in (0,-1,1) if 0<=x+d<sw)
     def dark_horizontal(x,y,w):
@@ -2379,9 +2383,13 @@ def find_gifts(raw,sw,sh):
         right=x+w-2
         if not any(max(channel[j*sw+right-12:j*sw+right])>=100 for j in range(y+5,y+17)):continue
         if source==2 and not (dark_vertical(x,y,h) and dark_horizontal(x,y+h,w)):continue
+        if source==3:
+            h=106
+            if not (dark_vertical(x,y,h) and dark_vertical(x+w,y,h)
+                    and dark_horizontal(x,y,w)):continue
         if cols==2 and dark_vertical(x+74,y,h):continue
         if rows==2 and dark_horizontal(x,y+76,w):continue
-        k=grid_item(raw,sw,x,y,cols,rows)
+        k=grid_item(raw,sw,x,y,cols,rows,visible=h)
         if k is None:continue
         label=b''.join(raw[4*(j*sw+right-52):4*(j*sw+right)] for j in range(y+3,y+19))
         bits=count_mask(label,52,16)
@@ -2437,10 +2445,10 @@ def choose_side():
     save_view()
     side_button.config(text=side)
     assist.set({FULL:'Все видимые стопки • по областям','Верх':'Верхние 3 ряда • проверь сторону','Низ':'Нижние 3 ряда • проверь сторону','Свои':'Ручные образцы'}[side])
-def grid_item(raw,stride,left,top,cols,rows):
+def grid_item(raw,stride,left,top,cols,rows,visible=None):
     # Sample the lower area to exclude white labels, stack counts and clock.
     colors=[]
-    for y in range(top+(53 if rows==2 else 20),top+rows*76-14,3):
+    for y in range(top+(53 if rows==2 else 20),top+min(rows*76-14,(visible or rows*76)-3),3):
         for x in range(left+cols*14,left+cols*60,3):
             pos=4*(y*stride+x)
             b,g,r=raw[pos:pos+3]
@@ -2525,7 +2533,7 @@ def scan_worker():
                     if len(location)>=3:
                         # Keep samples even when OCR returns a plausible but wrong number.
                         rows='.'.join(format(row,'x') for row in counter_rows(bits,w))
-                        scan_log('Цифры v3.6 • маска %s@%s,%s: %s'%(k,location[1],location[2],rows))
+                        scan_log('Цифры v3.7 • маска %s@%s,%s: %s'%(k,location[1],location[2],rows))
                     label=bag_counter(bits,w) if k==4 and location else bits
                     count,clean=local_quantity(label,w)
                     if clean is None:
@@ -2765,7 +2773,7 @@ def poll_scan():
         if time.monotonic()-scan_time>.5:
             scan_time=float('inf')
             scan_jobs.put((scan_token,keys))
-            scan_log('Цифры v3.6 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
+            scan_log('Цифры v3.7 • читаю %d: %s'%(len(keys),', '.join('%s@%d,%d'%(k[0],k[5],k[6]) if len(k)>6 else str(k[0]) for k in keys)))
             assist.set(side+' • читаю стопки ('+str(len(keys))+')')
         while not scan_answers.empty():
             token,q=scan_answers.get()
