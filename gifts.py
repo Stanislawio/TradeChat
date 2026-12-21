@@ -101,9 +101,9 @@ else:
     def Btn(master=None,**kw):
         kw.setdefault('bg',T['btn'])
         kw.setdefault('fg',T['on_color'] if _light(kw['bg']) else T['text'])
-        return Btn(master,**kw)
+        return tk.Button(master,**kw)
     def Check(master=None,**kw):
-        return Check(master,**kw)
+        return tk.Checkbutton(master,**kw)
 file=Path(__file__).with_name('presets.json')
 def read(path):
     try:

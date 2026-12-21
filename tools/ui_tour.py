@@ -3,11 +3,14 @@
 Linux:  sudo apt install python3-tk xvfb && pip install customtkinter pillow
         Xvfb :99 -screen 0 1440x1200x24 &  DISPLAY=:99 python3 tools/ui_tour.py
 Windows: python tools/ui_tour.py
+Without customtkinter (the fallback every old install starts with):  python3 tools/ui_tour.py --no-ctk
 Pictures go to tools/shots/. Settings files are written to a temporary copy, not to your folder.
 """
 import os,shutil,sys,tempfile
 from pathlib import Path
 here=Path(__file__).resolve().parent
+if '--no-ctk' in sys.argv:
+    sys.modules['customtkinter']=None  # makes "import customtkinter" fail like on a machine without it
 work=Path(tempfile.mkdtemp())
 shutil.copy(here.parent/'gifts.py',work/'gifts.py')
 out=here/'shots'
